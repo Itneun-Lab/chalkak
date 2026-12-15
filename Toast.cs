@@ -147,7 +147,9 @@ internal sealed class Toast : Form
         toast.Show();
         // The window is scaled for the monitor's DPI while it is shown, so it is placed afterwards.
         int margin = toast.LogicalToDeviceUnits(16);
-        toast.Location = new Point(work.Right - toast.Width - margin, work.Bottom - toast.Height - margin);
+        // An update's progress panel keeps the corner; the notice goes just above it.
+        int bottom = UpdateProgress.TopEdgeOn(work) is int panelTop ? panelTop - margin / 2 : work.Bottom - margin;
+        toast.Location = new Point(work.Right - toast.Width - margin, bottom - toast.Height);
         toast.clock.Start();
     }
 

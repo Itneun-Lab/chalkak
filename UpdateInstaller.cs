@@ -4,15 +4,27 @@ using System.Text;
 
 namespace Chalkak;
 
+/// <summary>What the update helper shows while Windows Installer runs.</summary>
+internal enum ProgressWindow
+{
+    /// <summary>A small panel in the corner, like the download panel (<see cref="UpdatePanel"/>), with the elapsed time.</summary>
+    Show,
+    /// <summary>Builds the panel's code but shows nothing; tests use it to catch a panel that no longer compiles.</summary>
+    CompileOnly,
+    None
+}
+
 /// <summary>
 /// Runs a downloaded installer after Chalkak has closed. A hidden PowerShell helper waits for this process to exit,
-/// checks the installer's hash again, installs the per-user MSI without any window, writes the result where the next
-/// start of Chalkak reads it, and can start the app again.
+/// checks the installer's hash again, installs the per-user MSI quietly while a corner panel shows that it is installing,
+/// writes the result where the next start of Chalkak reads it, and can start the app again.
 /// </summary>
 internal static class UpdateInstaller
 {
     /// <summary>Held by the helper while it installs; a Chalkak started meanwhile waits for it instead of locking the files.</summary>
     public const string LockName = @"Local\Chalkak.Updating";
+    /// <summary>Set by the helper once its panel is up (or could not be), so Chalkak can keep its own panel until then.</summary>
+    public const string PanelReadyName = @"Local\Chalkak.UpdatePanelReady";
     /// <summary>The helper's own outcomes, besides Windows Installer's exit codes.</summary>
     public const int StillRunning = -3, ChangedInstaller = -2, HelperFailed = -1;
 
@@ -46,31 +58,290 @@ internal static class UpdateInstaller
     /// It installs nothing while the old process is still alive or when the installer no longer has the verified hash.
     /// </summary>
     public static string Script(int processId, UpdatePackage package, string resultPath, string log, string? relaunch, bool tray,
-        string? installerProgram = null, int waitSeconds = 60)
+        string? installerProgram = null, int waitSeconds = 60, ProgressWindow window = ProgressWindow.Show)
     {
         string msiexec = Literal(installerProgram ?? Path.Combine(Environment.SystemDirectory, "msiexec.exe"));
+        string errorPath = Literal(ErrorPath(resultPath));
+        string version = package.Version.ToString();
+        // The lock comes first, so a Chalkak started from here on waits (Program.Main) instead of holding the files.
         var lines = new List<string>
         {
             $"$lock = New-Object System.Threading.Mutex($false, {Literal(LockName)})",
             "try { [void]$lock.WaitOne() } catch [System.Threading.AbandonedMutexException] { }",
+            "$panel = $null",
             "$code = " + HelperFailed,
-            $"Remove-Item -LiteralPath {Literal(ErrorPath(resultPath))} -ErrorAction SilentlyContinue",
+            $"Remove-Item -LiteralPath {errorPath} -ErrorAction SilentlyContinue"
+        };
+        // Then the panel: building it takes a few seconds (Add-Type compiles it), and Chalkak keeps its own panel up until
+        // this one shows, so the person never sees nothing. Whatever goes wrong with it only costs the panel.
+        if (window != ProgressWindow.None)
+        {
+            lines.Add("try {");
+            lines.Add("  Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'");
+            lines.Add(WindowSource);
+            lines.Add("'@");
+            if (window == ProgressWindow.Show)
+            {
+                string text = string.Join(", ", new[] { "찰칵 업데이트", $"{version} 설치를 준비해요", $"{version} 설치 중",
+                    $"{version} 설치를 마쳤어요", "업데이트를 설치하지 못했어요", "초", "분" }.Select(Literal));
+                lines.Add($"  $panel = [ChalkakUpdateWindow]::Start([string[]]@({text}), ${(relaunch is null ? "true" : "false")})");
+            }
+            lines.Add($"}} catch {{ try {{ Add-Content -LiteralPath {errorPath} -Encoding UTF8 -Value ('progress window: ' + ($_ | Out-String)) }} catch {{ }} }}");
+            if (window == ProgressWindow.Show)
+                lines.Add($"try {{ $ready = [System.Threading.EventWaitHandle]::OpenExisting({Literal(PanelReadyName)}); try {{ [void]$ready.Set() }} finally {{ $ready.Dispose() }} }} catch {{ }}");
+        }
+        lines.AddRange(
+        [
             "try {",
             $"  Wait-Process -Id {processId} -Timeout {waitSeconds} -ErrorAction SilentlyContinue",
             $"  if (Get-Process -Id {processId} -ErrorAction SilentlyContinue) {{ $code = {StillRunning} }}",
             $"  elseif ((Get-FileHash -LiteralPath {Literal(package.Path)} -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash -ne {Literal(package.Sha256)}) {{ $code = {ChangedInstaller} }}",
             "  else {",
+            "    if ($panel) { try { $panel.Installing() } catch { } }",
             $"    $exit = (Start-Process -FilePath {msiexec} -ArgumentList @('/i', {Literal(Quoted(package.Path))}, '/qn', '/norestart', '/l*v', {Literal(Quoted(log))}) -Wait -PassThru).ExitCode",
             "    if ($null -ne $exit) { $code = $exit }",
             "  }",
-            $"}} catch {{ try {{ Set-Content -LiteralPath {Literal(ErrorPath(resultPath))} -Value ($_ | Out-String) }} catch {{ }} }}",
+            $"}} catch {{ try {{ Add-Content -LiteralPath {errorPath} -Encoding UTF8 -Value ($_ | Out-String) }} catch {{ }} }}",
             $"try {{ Set-Content -LiteralPath {Literal(resultPath)} -Value \"$code {package.Version}\" -Encoding ASCII }} catch {{ }}",
-            "$lock.ReleaseMutex()"
-        };
+            "$lock.ReleaseMutex()",
+            // Lets the panel show the outcome (or close, when Chalkak starts again and says it itself) before this process ends.
+            "if ($panel) { try { $panel.Finish($code -eq 0 -or $code -eq 3010 -or $code -eq 1641) } catch { } }"
+        ]);
         if (relaunch is not null)
             lines.Add($"if ($code -ne {StillRunning}) {{ Start-Process -FilePath {Literal(relaunch)}{(tray ? $" -ArgumentList '{StartupRegistration.TrayArgument}'" : "")} }}");
         return string.Join("\n", lines);
     }
+
+    /// <summary>
+    /// The helper's corner panel, compiled by Windows PowerShell 5.1's Add-Type, so C# 5 only. It matches the download panel
+    /// (<see cref="UpdatePanel"/>) and runs on its own thread while the script waits and installs: "preparing" until
+    /// <c>Installing()</c>, then the elapsed install time with a moving bar until <c>Finish(bool)</c>. When Chalkak will not
+    /// start again it shows the outcome for a few seconds; otherwise it closes and the new Chalkak says it. It never takes focus.
+    /// Text comes from the script as {title, preparing, installing, installed, failed, seconds, minutes}.
+    /// </summary>
+    internal static readonly string WindowSource = $$"""
+        using System;
+        using System.Drawing;
+        using System.Runtime.InteropServices;
+        using System.Threading;
+        using System.Windows.Forms;
+
+        public class ChalkakUpdateWindow : Form
+        {
+            [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+            [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+            [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(Point point, uint flags);
+            [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint x, out uint y);
+            [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+            static bool perMonitor;
+
+            readonly string[] text;
+            readonly bool lingers;
+            readonly System.Windows.Forms.Timer clock = new System.Windows.Forms.Timer();
+            readonly float scale;
+            Thread thread;
+            DateTime installStarted;
+            DateTime finished;
+            bool succeeded;
+            volatile int stage;
+
+            /// <summary>
+            /// Shows the panel on its own thread and returns once it is up. Anything that goes wrong on that thread is caught
+            /// there (an exception escaping it would end the whole helper before it installs) and thrown here for the script
+            /// to log; a panel that is not up within 15 seconds is given up and closed if it appears later.
+            /// </summary>
+            public static ChalkakUpdateWindow Start(string[] text, bool lingers)
+            {
+                try { perMonitor = SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch (Exception) { }
+                if (!perMonitor)
+                    try { SetProcessDPIAware(); } catch (Exception) { }
+                object gate = new object();
+                ChalkakUpdateWindow window = null;
+                bool abandoned = false;
+                Exception failure = null;
+                ManualResetEvent shown = new ManualResetEvent(false);
+                Thread thread = new Thread(delegate()
+                {
+                    try
+                    {
+                        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException, true);
+                        Application.EnableVisualStyles();
+                        ChalkakUpdateWindow created = new ChalkakUpdateWindow(text, lingers);
+                        created.Shown += delegate
+                        {
+                            lock (gate)
+                            {
+                                if (abandoned)
+                                    created.Close();
+                                else
+                                    window = created;
+                            }
+                            shown.Set();
+                        };
+                        Application.Run(created);
+                    }
+                    catch (Exception ex) { failure = ex; }
+                    finally { shown.Set(); }
+                });
+                thread.SetApartmentState(ApartmentState.STA);
+                thread.IsBackground = true;
+                thread.Start();
+                shown.WaitOne(15000);
+                lock (gate)
+                {
+                    if (window == null)
+                    {
+                        abandoned = true;
+                        if (failure != null)
+                            throw new InvalidOperationException("The update panel failed.", failure);
+                        return null;
+                    }
+                    window.thread = thread;
+                    return window;
+                }
+            }
+
+            ChalkakUpdateWindow(string[] text, bool lingers)
+            {
+                this.text = text;
+                this.lingers = lingers;
+                // Per-monitor where Windows allows it, so the panel is as sharp and as large as Chalkak's on that monitor.
+                Point cursor = Cursor.Position;
+                uint dpi = 0;
+                if (perMonitor)
+                {
+                    try
+                    {
+                        uint x, y;
+                        if (GetDpiForMonitor(MonitorFromPoint(cursor, 2), 0, out x, out y) == 0)
+                            dpi = x;
+                    }
+                    catch (Exception) { }
+                }
+                if (dpi == 0)
+                    using (Graphics screen = Graphics.FromHwnd(IntPtr.Zero))
+                        dpi = (uint)screen.DpiX;
+                scale = dpi / 96f;
+                Text = text[0];
+                FormBorderStyle = FormBorderStyle.None;
+                ShowInTaskbar = false;
+                StartPosition = FormStartPosition.Manual;
+                BackColor = Color.FromArgb({{UpdatePanel.Background.R}}, {{UpdatePanel.Background.G}}, {{UpdatePanel.Background.B}});
+                Opacity = {{UpdatePanel.Opacity.ToString(System.Globalization.CultureInfo.InvariantCulture)}};
+                DoubleBuffered = true;
+                Size = new Size(Px({{UpdatePanel.Width}}), Px({{UpdatePanel.Height}}));
+                Rectangle work = Screen.FromPoint(cursor).WorkingArea;
+                Location = new Point(work.Right - Width - Px({{UpdatePanel.Margin}}), work.Bottom - Height - Px({{UpdatePanel.Margin}}));
+                clock.Interval = 50;
+                clock.Tick += delegate { Tick(); };
+                clock.Start();
+            }
+
+            /// <summary>Windows Installer starts now; the elapsed time counts from here.</summary>
+            public void Installing()
+            {
+                installStarted = DateTime.Now;
+                stage = 1;
+            }
+
+            /// <summary>The install ended. Waits, at most a few seconds, until the panel has shown that and closed.</summary>
+            public void Finish(bool succeeded)
+            {
+                this.succeeded = succeeded;
+                finished = DateTime.Now;
+                stage = 2;
+                if (thread != null)
+                    thread.Join(5000);
+            }
+
+            int Px(int value) { return (int)Math.Round(value * scale); }
+
+            protected override bool ShowWithoutActivation { get { return true; } }
+
+            protected override CreateParams CreateParams
+            {
+                get
+                {
+                    CreateParams parameters = base.CreateParams;
+                    parameters.ExStyle |= 0x08000000 | 0x00000080 | 0x00000008;
+                    return parameters;
+                }
+            }
+
+            protected override void OnHandleCreated(EventArgs e)
+            {
+                base.OnHandleCreated(e);
+                try { int round = 2; DwmSetWindowAttribute(Handle, 33, ref round, 4); } catch (Exception) { }
+            }
+
+            protected override void OnMouseClick(MouseEventArgs e)
+            {
+                base.OnMouseClick(e);
+                Close();
+            }
+
+            void Tick()
+            {
+                if (stage == 2 && (!lingers || DateTime.Now - finished > TimeSpan.FromSeconds(3)))
+                {
+                    Close();
+                    return;
+                }
+                Invalidate();
+            }
+
+            string Elapsed()
+            {
+                int seconds = Math.Max(0, (int)(DateTime.Now - installStarted).TotalSeconds);
+                return seconds < 60 ? seconds + text[5] : seconds / 60 + text[6] + " " + seconds % 60 + text[5];
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.Clear(BackColor);
+                Color outline = Color.FromArgb({{UpdatePanel.Edge.R}}, {{UpdatePanel.Edge.G}}, {{UpdatePanel.Edge.B}});
+                using (Pen edge = new Pen(outline))
+                    g.DrawRectangle(edge, 0, 0, Width - 1, Height - 1);
+                int now = stage;
+                bool done = now == 2;
+                Color tone = done && !succeeded ? Color.FromArgb({{UpdatePanel.Failed.R}}, {{UpdatePanel.Failed.G}}, {{UpdatePanel.Failed.B}})
+                    : Color.FromArgb({{UpdatePanel.Bar.R}}, {{UpdatePanel.Bar.G}}, {{UpdatePanel.Bar.B}});
+                TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine;
+                using (Font strong = new Font("{{UpdatePanel.FontName}}", 12f * scale, FontStyle.Bold, GraphicsUnit.Pixel))
+                    TextRenderer.DrawText(g, text[0], strong, new Rectangle(Px(16), Px(14), Width - Px(32), Px(20)),
+                        Color.FromArgb({{UpdatePanel.Title.R}}, {{UpdatePanel.Title.G}}, {{UpdatePanel.Title.B}}), flags);
+                string line = done ? (succeeded ? text[3] : text[4]) : now == 1 ? text[2] + " · " + Elapsed() : text[1];
+                using (Font caption = new Font("{{UpdatePanel.FontName}}", 11f * scale, GraphicsUnit.Pixel))
+                    TextRenderer.DrawText(g, line, caption, new Rectangle(Px(16), Px(36), Width - Px(32), Px(18)),
+                        Color.FromArgb({{UpdatePanel.Detail.R}}, {{UpdatePanel.Detail.G}}, {{UpdatePanel.Detail.B}}), flags);
+                Rectangle track = new Rectangle(Px(16), Height - Px(18), Width - Px(32), Px(4));
+                using (SolidBrush brush = new SolidBrush(outline))
+                    g.FillRectangle(brush, track);
+                using (SolidBrush brush = new SolidBrush(tone))
+                {
+                    if (done)
+                        g.FillRectangle(brush, track);
+                    else
+                    {
+                        // No percentage comes from a quiet install, so a segment sweeps across instead.
+                        double phase = (Environment.TickCount & int.MaxValue) % 1600 / 1600.0;
+                        int width = track.Width / 3;
+                        Rectangle bar = Rectangle.Intersect(track, new Rectangle(track.Left - width + (int)((track.Width + width) * phase), track.Top, width, track.Height));
+                        if (bar.Width > 0)
+                            g.FillRectangle(brush, bar);
+                    }
+                }
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                    clock.Dispose();
+                base.Dispose(disposing);
+            }
+        }
+        """;
 
     /// <summary>Where the helper writes the error that stopped it, next to the result file.</summary>
     public static string ErrorPath(string resultPath) => Path.Combine(Path.GetDirectoryName(resultPath)!, "helper-error.txt");
@@ -93,7 +364,10 @@ internal static class UpdateInstaller
         return info;
     }
 
-    /// <summary>Starts the helper. The caller exits right after this returns true.</summary>
+    /// <summary>
+    /// Starts the helper. The caller exits right after this returns true, or after <paramref name="panelReady"/> (an event named
+    /// <see cref="PanelReadyName"/>, created before this call) is set, to keep its own panel up until the helper's appears.
+    /// </summary>
     public static bool TryStart(UpdatePackage package, bool relaunch, bool tray)
     {
         string script = Script(Environment.ProcessId, package, ResultPath, LogPath, relaunch ? InstalledPath : null, tray);

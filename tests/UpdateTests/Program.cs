@@ -158,6 +158,11 @@ string oddScript = UpdateInstaller.Script(1234, new UpdatePackage(odd, msiHash, 
 Check("encoding round trip", Encoding.Unicode.GetString(Convert.FromBase64String(UpdateInstaller.Encode(oddScript))) == oddScript);
 string[] literals = PowerShellLiterals(oddScript, out int parseErrors);
 Check("helper parses in Windows PowerShell", parseErrors == 0);
+Check("helper shows the install panel", oddScript.Contains("[ChalkakUpdateWindow]::Start(") && oddScript.Contains("1.3.2 설치 중") &&
+    oddScript.Contains(UpdateInstaller.PanelReadyName) && oddScript.IndexOf("::Start(") < oddScript.IndexOf("Wait-Process"));
+Check("helper without panel has no panel code", !UpdateInstaller.Script(1234, new UpdatePackage(odd, msiHash, new Version(1, 3, 2)), @"C:\r.txt", @"C:\l.txt",
+    null, tray: false, window: ProgressWindow.None).Contains("ChalkakUpdateWindow"));
+Check("elapsed time text", UpdatePanel.Elapsed(TimeSpan.FromSeconds(12.7)) == "12초" && UpdatePanel.Elapsed(TimeSpan.FromSeconds(65)) == "1분 5초");
 Check("odd paths survive quoting", literals.Contains($"\"{odd}\"") && literals.Contains(@"C:\Users\A B’s o'k\Programs\Chalkak\Chalkak.exe"));
 
 // Run the helper for real with a stand-in for msiexec. cmd.exe cannot write to paths with typographic quotes, so this folder avoids them.
@@ -176,7 +181,9 @@ Environment.SetEnvironmentVariable("PSModulePath", Path.Combine(Environment.GetF
 using (var sleeper = Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -Command Start-Sleep 2") { CreateNoWindow = true, UseShellExecute = false })!)
 {
     clock.Restart();
-    RunHelper(UpdateInstaller.Script(sleeper.Id, good, resultFile, Path.Combine(run, "log.txt"), relaunch, tray: true, fakeMsi, waitSeconds: 30));
+    // No panel here: compiling it takes a second or two, which would let this timing check pass without the wait.
+    RunHelper(UpdateInstaller.Script(sleeper.Id, good, resultFile, Path.Combine(run, "log.txt"), relaunch, tray: true, fakeMsi, waitSeconds: 30,
+        ProgressWindow.None));
     Check("helper waits for the old process", clock.Elapsed >= TimeSpan.FromSeconds(1.5));
 }
 await WaitFor(() => File.Exists(Path.Combine(run, "relaunch-args.txt")));
@@ -190,12 +197,16 @@ Check("relaunched in tray", ReadOrEmpty(Path.Combine(run, "relaunch-args.txt")).
 File.Delete(Path.Combine(run, "msi-args.txt"));
 File.Delete(Path.Combine(run, "relaunch-args.txt"));
 RunHelper(UpdateInstaller.Script(Environment.ProcessId + 100000, good with { Sha256 = new string('b', 64) }, resultFile, Path.Combine(run, "log.txt"),
-    relaunch, tray: false, fakeMsi, waitSeconds: 1));
+    relaunch, tray: false, fakeMsi, waitSeconds: 1, ProgressWindow.CompileOnly));
 await WaitFor(() => File.Exists(Path.Combine(run, "relaunch-args.txt")));
+// The panel's C# is compiled for real (Add-Type) but not shown; a compile error would land in the helper error file.
+helperError = ReadOrEmpty(UpdateInstaller.ErrorPath(resultFile)).Trim();
+Check("install panel compiles" + (helperError.Length > 0 ? ": " + helperError : ""), helperError.Length == 0);
 Check("changed installer not run", !File.Exists(Path.Combine(run, "msi-args.txt")) && UpdateInstaller.TakeResult(resultFile)?.Code == UpdateInstaller.ChangedInstaller);
 
 File.Delete(Path.Combine(run, "relaunch-args.txt"));
-RunHelper(UpdateInstaller.Script(Environment.ProcessId, good, resultFile, Path.Combine(run, "log.txt"), relaunch, tray: false, fakeMsi, waitSeconds: 1));
+RunHelper(UpdateInstaller.Script(Environment.ProcessId, good, resultFile, Path.Combine(run, "log.txt"), relaunch, tray: false, fakeMsi, waitSeconds: 1,
+    ProgressWindow.None));
 await Task.Delay(1500);
 Check("still-running app: nothing installed or relaunched", !File.Exists(Path.Combine(run, "msi-args.txt")) &&
     !File.Exists(Path.Combine(run, "relaunch-args.txt")) && UpdateInstaller.TakeResult(resultFile)?.Code == UpdateInstaller.StillRunning);

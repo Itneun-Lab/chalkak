@@ -267,6 +267,7 @@ internal sealed class ChalkakContext : ApplicationContext
                 return;
             downloadPercent = percent;
             ShowUpdateState();
+            UpdateProgress.Report(percent);
         });
         try
         {
@@ -307,9 +308,11 @@ internal sealed class ChalkakContext : ApplicationContext
         }
         if (!PackageReady)
         {
-            Notify("업데이트 파일을 받는 중이에요", ToastKind.Info, $"{release.Version} · 다 받으면 찰칵이 잠시 닫혔다가 다시 켜져요.");
+            // The panel stays up until Chalkak closes, and the update helper then shows its own in the same place.
+            UpdateProgress.Begin(release.Version.ToString());
             if (!await DownloadUpdateAsync())
             {
+                UpdateProgress.End();
                 if (!exiting)
                     Notify("업데이트 파일을 받지 못했어요", ToastKind.Error, updateError);
                 return;
@@ -320,6 +323,7 @@ internal sealed class ChalkakContext : ApplicationContext
             return;
         if (busy || recording is not null || repeating is not null || home?.IsChoosingFolder == true)
         {
+            UpdateProgress.End();
             Notify("업데이트를 준비했어요", ToastKind.Info, "지금 하는 작업을 마친 뒤 업데이트를 다시 눌러 주세요.");
             return;
         }
@@ -330,14 +334,29 @@ internal sealed class ChalkakContext : ApplicationContext
             if ((pins.Count > 0 || sessionResults.Count > 0) && !CaptureWindows.Confirm(home is { Visible: true } ? home : null,
                     "업데이트하고 다시 시작할까요?", "고정한 캡처와 이번 실행에서 복사·고정한 최근 결과는 닫혀요. 저장한 파일은 그대로 남아요.", "업데이트"))
                 return;
-            if (!StartUpdate(relaunch: true, tray: home is not { Visible: true }))
+            bool tray = home is not { Visible: true };
+            // Shown while the helper builds its own panel, which then takes the same place; see StartUpdate.
+            UpdateProgress.Preparing(release.Version.ToString());
+            if (!StartUpdate(relaunch: true, tray, waitForPanel: true))
                 Notify("업데이트를 시작하지 못했어요", ToastKind.Error, "업데이트 파일을 다시 받아 주세요.");
         }
-        finally { busy = false; }
+        finally
+        {
+            // Still running means the update did not start. Once it has, Chalkak stays busy (tray menu off) while it waits to close.
+            if (!exiting)
+            {
+                busy = false;
+                UpdateProgress.End();
+            }
+        }
     }
 
-    /// <summary>Hands the downloaded installer to the helper and closes; the helper starts the updated app again.</summary>
-    private bool StartUpdate(bool relaunch, bool tray)
+    /// <summary>
+    /// Hands the downloaded installer to the helper and closes; the helper starts the updated app again. With
+    /// <paramref name="waitForPanel"/>, the windows go away at once but Chalkak (and its corner panel) stays until the helper's
+    /// panel is up, at most 15 seconds, so the person always sees that the update is going on.
+    /// </summary>
+    private bool StartUpdate(bool relaunch, bool tray, bool waitForPanel = false)
     {
         if (exiting)
             return false;
@@ -346,12 +365,46 @@ internal sealed class ChalkakContext : ApplicationContext
             updatePackage = null;
             return false;
         }
+        EventWaitHandle? panelReady = null;
+        if (waitForPanel)
+        {
+            try
+            {
+                panelReady = new EventWaitHandle(false, EventResetMode.ManualReset, UpdateInstaller.PanelReadyName);
+                // An event left set by an earlier helper would end the wait before this helper's panel is up.
+                panelReady.Reset();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or WaitHandleCannotBeOpenedException) { }
+        }
         if (!UpdateInstaller.TryStart(updatePackage!, relaunch, tray))
+        {
+            panelReady?.Dispose();
             return false;
+        }
         exiting = true;
         updateTimer.Stop();
-        ExitThread();
+        if (panelReady is null)
+        {
+            ExitThread();
+            return true;
+        }
+        // Nothing is left to act on while waiting; the person already agreed that pinned captures close.
+        home?.Hide();
+        Toast.CloseAll();
+        CloseAllPins();
+        this.tray.Visible = false;
+        ExitWhenPanelReady(panelReady);
         return true;
+    }
+
+    private async void ExitWhenPanelReady(EventWaitHandle panelReady)
+    {
+        try { await Task.Run(() => panelReady.WaitOne(TimeSpan.FromSeconds(15))); }
+        finally
+        {
+            panelReady.Dispose();
+            ExitThread();
+        }
     }
 
     /// <summary>Nothing on screen or in memory would be lost by restarting now.</summary>
@@ -1328,6 +1381,7 @@ internal sealed class ChalkakContext : ApplicationContext
             recording?.Cancel();
             CloseAllPins();
             Toast.CloseAll();
+            UpdateProgress.End();
             home?.Dispose();
             quickImage?.Dispose();
             tray.Visible = false;

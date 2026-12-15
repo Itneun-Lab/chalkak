@@ -122,13 +122,22 @@ internal sealed class HomeWindow : Form
 
     public void SyncCloseBehavior() => settingsPage.SyncCloseBehavior();
 
-    /// <summary>Shows or hides the sidebar button for a newer release; a build that cannot update itself opens the release page instead.</summary>
-    public void ShowUpdate(string? version, bool installed)
+    /// <summary>
+    /// Shows or hides the sidebar button for a newer release; a build that cannot update itself opens the release page instead.
+    /// While the installer downloads, the button shows the percentage and cannot be pressed.
+    /// </summary>
+    public void ShowUpdate(string? version, bool installed, int? downloading = null)
     {
         if (updateButton is null)
             return;
         updateButton.Visible = version is not null;
-        updateButton.Text = version is null ? "" : installed ? $"{version} 업데이트" : $"새 버전 {version} 보기";
+        updateButton.Text = version is null ? "" : downloading is int percent ? $"받는 중 {percent}%" :
+            installed ? $"{version} 업데이트" : $"새 버전 {version} 보기";
+        if (updateButton is Appearance.StyledButton styled)
+            styled.Glyph = downloading is not null ? EditorIcon.Timer : EditorIcon.Check;
+        // Last: enabling the button repaints it at once, and the app may exit right after a finished download, so that
+        // frame must already carry the new text (a VM run showed "받는 중 99%" drawn as pressable).
+        updateButton.Enabled = downloading is null;
         settingsPage.ShowUpdate(version);
     }
 

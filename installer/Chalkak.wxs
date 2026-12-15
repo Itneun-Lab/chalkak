@@ -1,10 +1,13 @@
-﻿<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+﻿<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package Name="Chalkak" Manufacturer="Itneun Lab" Version="$(var.Version)"
            UpgradeCode="8A8F9E95-5329-41AB-9FC4-145FD36905C6" Scope="perUser">
-    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Chalkak is already installed." />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="더 새로운 버전의 찰칵이 이미 설치되어 있어요." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="none" />
     <Icon Id="AppIcon" SourceFile="Assets\chalkak.ico" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <!-- Double-clicking the MSI shows the license and asks before installing. Updates run msiexec /qn and skip these pages. -->
+    <ui:WixUI Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="installer\License.rtf" />
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsFolder" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="Chalkak">

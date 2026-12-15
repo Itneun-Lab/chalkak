@@ -102,7 +102,9 @@ routes["https://example.test/dl/Chalkak-Setup-1.3.2.msi.sha256"] = () => Json(ms
 Directory.CreateDirectory(folder);
 File.WriteAllText(Path.Combine(folder, "Chalkak-Setup-1.3.1.msi"), "old");
 File.WriteAllText(Path.Combine(folder, "install.log"), "log");
-var package = await UpdateChecker.DownloadAsync(http, release, folder, none);
+var reports = new List<int>();
+var package = await UpdateChecker.DownloadAsync(http, release, folder, none, progress: new ListProgress(reports));
+Check("progress rises in whole percents to 100", reports.Count >= 2 && reports[^1] == 100 && reports.SequenceEqual(reports.Order().Distinct()));
 Check("download ok", File.ReadAllBytes(package.Path).SequenceEqual(msi) && package.Sha256 == msiHash && package.Version == new Version(1, 3, 2));
 Check("old installer removed, log kept", !File.Exists(Path.Combine(folder, "Chalkak-Setup-1.3.1.msi")) && File.Exists(Path.Combine(folder, "install.log")));
 Check("no partial file left", !Directory.EnumerateFiles(folder, "*.part").Any());
@@ -251,6 +253,12 @@ sealed class FakeHandler(Dictionary<string, Func<HttpResponseMessage>> routes) :
 }
 
 /// <summary>Sends a few bytes and then nothing, like a connection that stopped mid-download.</summary>
+/// <summary>Records reports on the calling thread, unlike Progress&lt;T&gt;, so the check sees them all at once.</summary>
+sealed class ListProgress(List<int> reports) : IProgress<int>
+{
+    public void Report(int value) => reports.Add(value);
+}
+
 sealed class StallingStream(int bytes) : Stream
 {
     private int left = bytes;

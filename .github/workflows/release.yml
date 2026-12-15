@@ -36,7 +36,10 @@ jobs:
           dotnet publish Chalkak.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o dist
           if ($LASTEXITCODE) { throw 'Publish failed' }
           dotnet tool install wix --tool-path ./tools --version 4.0.6
-          ./tools/wix.exe build -arch x64 -d Version=$number installer/Chalkak.wxs -o "dist/Chalkak-Setup-$version.msi"
+          # WixUI_Minimal (license agreement page) and its Korean strings come from the UI extension, pinned to the toolset version.
+          ./tools/wix.exe extension add WixToolset.UI.wixext/4.0.6
+          ./tools/wix.exe build -arch x64 -d Version=$number -ext WixToolset.UI.wixext -culture ko-KR installer/Chalkak.wxs -o "dist/Chalkak-Setup-$version.msi"
+          if ($LASTEXITCODE) { throw 'MSI build failed' }
       - name: Install, launch and uninstall
         shell: pwsh
         run: |

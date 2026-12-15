@@ -38,6 +38,7 @@ internal sealed class ChalkakContext : ApplicationContext
     private UpdatePackage? updatePackage;
     private Task<string>? updateCheck;
     private bool updateDownloading;
+    private int downloadPercent;
     private string? updateError;
     private bool checkedThisRun;
     private string? announcedUpdate;
@@ -67,7 +68,9 @@ internal sealed class ChalkakContext : ApplicationContext
         {
             open.Enabled = region.Enabled = repeat.Enabled = scroll.Enabled = gif.Enabled = updateItem.Enabled = !busy;
             updateItem.Visible = update is not null;
-            updateItem.Text = update is null ? "업데이트" : installedCopy ? $"업데이트 ({update.Version})" : $"새 버전 {update.Version} 보기";
+            updateItem.Enabled &= !updateDownloading;
+            updateItem.Text = update is null ? "업데이트" : updateDownloading ? $"업데이트 받는 중 ({downloadPercent}%)" :
+                installedCopy ? $"업데이트 ({update.Version})" : $"새 버전 {update.Version} 보기";
             // A repeated capture can run for hours; leaving the app stops it first.
             exit.Enabled = !busy || repeating is not null;
             region.ShortcutKeyDisplayString = shortcuts.Display(settings.ScreenshotHotkey);
@@ -238,8 +241,12 @@ internal sealed class ChalkakContext : ApplicationContext
         if (found?.Tag != update?.Tag)
             updatePackage = null;
         update = found;
-        home?.ShowUpdate(found?.Version.ToString(), installedCopy);
+        ShowUpdateState();
     }
+
+    /// <summary>The main window's update button: the version to install, or how far the download has come.</summary>
+    private void ShowUpdateState() =>
+        home?.ShowUpdate(update?.Version.ToString(), installedCopy, updateDownloading ? downloadPercent : null);
 
     /// <summary>Downloads the found release once; a stalled or broken download fails within minutes and can be retried.</summary>
     private async Task<bool> DownloadUpdateAsync()
@@ -251,10 +258,20 @@ internal sealed class ChalkakContext : ApplicationContext
         if (updateDownloading)
             return false;
         updateDownloading = true;
+        downloadPercent = 0;
+        ShowUpdateState();
+        // Reports are posted to this thread and may arrive after the download ends, so late ones are ignored.
+        var progress = new Progress<int>(percent =>
+        {
+            if (!updateDownloading)
+                return;
+            downloadPercent = percent;
+            ShowUpdateState();
+        });
         try
         {
             using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(30));
-            UpdatePackage package = await UpdateChecker.DownloadAsync(updateHttp, release, UpdateChecker.Folder, limit.Token);
+            UpdatePackage package = await UpdateChecker.DownloadAsync(updateHttp, release, UpdateChecker.Folder, limit.Token, progress: progress);
             if (update?.Tag == release.Tag)
                 updatePackage = package;
             updateError = null;
@@ -266,7 +283,11 @@ internal sealed class ChalkakContext : ApplicationContext
             updateError = ex is OperationCanceledException ? "다운로드가 멈춰서 중단했어요. 잠시 뒤 다시 시도해 주세요." : ex.Message;
             return false;
         }
-        finally { updateDownloading = false; }
+        finally
+        {
+            updateDownloading = false;
+            ShowUpdateState();
+        }
     }
 
     /// <summary>The person asked to update: download if needed, warn about what closes, then hand over to the installer.</summary>
@@ -376,7 +397,7 @@ internal sealed class ChalkakContext : ApplicationContext
             SetStartup: StartupRegistration.TrySet,
             CheckUpdate: () => CheckUpdateAsync(manual: true),
             InstallUpdate: InstallUpdate));
-        home.ShowUpdate(update?.Version.ToString(), installedCopy);
+        ShowUpdateState();
         RefreshShortcutLabels();
         home.Reveal(activate: true);
         RefreshRecent();

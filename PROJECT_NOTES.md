@@ -1,6 +1,6 @@
 # 찰칵 (chalkak) 프로젝트 메모
 
-찰칵은 Windows 전용 스크린샷·GIF 녹화 도구다. 메인 창과 알림 영역 아이콘, 전역 단축키에서 캡처를 시작할 수 있다. .NET 10과 WinForms를 사용한다. 현재 버전은 1.3.1이다(`Chalkak.csproj`의 `Version`).
+찰칵은 Windows 전용 스크린샷·GIF 녹화 도구다. 메인 창과 알림 영역 아이콘, 전역 단축키에서 캡처를 시작할 수 있다. .NET 10과 WinForms를 사용한다. 현재 버전은 1.3.2이다(`Chalkak.csproj`의 `Version`).
 
 ## 사용 흐름
 
@@ -21,10 +21,10 @@
 ## 구현 및 유지보수
 
 - `CaptureOverlay.cs`가 범위를 선택하고 `CaptureMagnifier.cs`가 확대경을 그린다. `ChalkakContext.cs`가 출력·트레이·단축키·알림을 연결한다. 설정과 영역 기록은 `%LOCALAPPDATA%\Chalkak\settings.json`에 저장한다.
-- `UpdateChecker.cs`는 공개 릴리스 저장소의 GitHub API(`/releases/latest`, 로그인 없음)로 새 버전을 찾고, `Chalkak-Setup-*.msi`와 같은 이름의 `.sha256` 자산을 `%LOCALAPPDATA%\Chalkak\updates`에 받아 해시가 맞을 때만 남긴다. 버전은 숫자 세 자리만 비교한다(MSI와 같은 기준). `UpdateInstaller.cs`는 숨김 PowerShell(`-EncodedCommand`)로 잠금 `Local\Chalkak.Updating`을 잡고(그사이 켠 찰칵은 `Program.cs`에서 기다린다) 찰칵 종료를 기다린 뒤, 해시를 다시 확인하고 `msiexec /i … /qn`을 돌린다. 결과는 `updates\result.txt`에 남겨 다음 시작 때 알리고(스크립트를 멈춘 오류는 `updates\helper-error.txt`에 남긴다), 실패한 버전은 `FailedUpdate`로 자동 설치에서 뺀다. 보조 프로세스에서는 `PSModulePath`를 지운다. PowerShell 7에서 띄운 찰칵이 그 경로를 물려주면 5.1이 `Get-FileHash`를 찾지 못한다. 시험은 `tests/UpdateTests`(`dotnet run -c Release`). `%LOCALAPPDATA%\Programs\Chalkak\Chalkak.exe`가 아닌 실행 파일은 설치하지 않고 릴리스 페이지만 연다. 시험용으로 환경 변수 `CHALKAK_UPDATE_URL`(…/releases 주소)과 설정 파일의 숨은 항목 `UpdatePrerelease`(사전 릴리스 포함)가 있다. 타이머·자동 설치 조건(잃을 것이 없을 때, 종료할 때)은 `ChalkakContext.cs`에 있다.
+- `UpdateChecker.cs`는 공개 릴리스 저장소의 GitHub API(`/releases/latest`, 로그인 없음)로 새 버전을 찾고, `Chalkak-Setup-*.msi`와 같은 이름의 `.sha256` 자산을 `%LOCALAPPDATA%\Chalkak\updates`에 받아 해시가 맞을 때만 남긴다. 버전은 숫자 세 자리만 비교한다(MSI와 같은 기준). `UpdateInstaller.cs`는 숨김 PowerShell(`-EncodedCommand`)로 잠금 `Local\Chalkak.Updating`을 잡고(그사이 켠 찰칵은 `Program.cs`에서 기다린다) 찰칵 종료를 기다린 뒤, 해시를 다시 확인하고 `msiexec /i … /qn`을 돌린다. 결과는 `updates\result.txt`에 남겨 다음 시작 때 알리고(스크립트를 멈춘 오류는 `updates\helper-error.txt`에 남긴다), 실패한 버전은 `FailedUpdate`로 자동 설치에서 뺀다. 보조 프로세스에서는 `PSModulePath`를 지운다. PowerShell 7에서 띄운 찰칵이 그 경로를 물려주면 5.1이 `Get-FileHash`를 찾지 못한다. 시험은 `tests/UpdateTests`(`dotnet run -c Release`). `%LOCALAPPDATA%\Programs\Chalkak\Chalkak.exe`가 아닌 실행 파일은 설치하지 않고 릴리스 페이지만 연다. 시험용으로 환경 변수 `CHALKAK_UPDATE_URL`(…/releases 주소)과 설정 파일의 숨은 항목 `UpdatePrerelease`(사전 릴리스 포함)가 있다. 타이머·자동 설치 조건(잃을 것이 없을 때, 종료할 때)과 받는 중 진행률 표시(사이드바 버튼·알림 영역 메뉴)는 `ChalkakContext.cs`에 있다. 설치 패키지는 `installer/Chalkak.wxs`(WiX 4.0.6, `WixUI_Minimal` + `installer/License.rtf`, `-ext WixToolset.UI.wixext -culture ko-KR`로 빌드)이고, 직접 실행하면 라이선스 동의 화면이 뜬다. 업데이트 때는 `/qn`이라 뜨지 않는다.
 - `WindowTargets.cs`는 캡처 화면이 열릴 때 마우스로 가리킬 대상을 한 번에 모은다. 창마다 내용 영역과 보이는 자식 창을 부모에 가려진 만큼 잘라 작은 것부터 넣고, 그 뒤에 창 자체를 넣는다(앞 창부터). 캡처 화면은 마우스 위치를 포함하는 첫 사각형을 고르므로 가장 작은 구획이 잡힌다. 창 위쪽 끝에 붙은 구획(제목줄·탭 줄·창 전체를 덮는 자식)과 창과 거의 같은 크기, 가로나 세로 40px 미만(버튼·한 줄 입력란)은 빼서 제목줄에서는 창 전체가 잡힌다. 자식 창이 없는 앱(WPF·WinUI 등)은 내용 영역이나 창 전체만 잡힌다. 스크롤 캡처는 대신 Chromium 페이지 영역만 넣는다(`PageOwner`가 같은 사각형을 찾는다).
 - `AnnotationCanvas.cs`는 주석, 확대·이동, 손잡이, 실행 취소 기록을 관리한다. `AnnotationEditor.cs`는 도구 막대, 속성 패널, 확대 막대, 저장·복사 UI를 맡는다. 주석 두께·글자 크기의 기본값(배율 1)은 이전 버전과 같은 픽셀 결과를 낸다.
-- 공용 컨트롤은 `Controls.cs`(카드, 토글, 색상 견본, 구간 슬라이더, 키 안내)와 `FieldControls.cs`(경로·단축키 입력)에 있다. 색과 버튼 스타일은 `Appearance.cs`, 알림은 `Toast.cs`, 대화상자는 `CaptureWindows.cs`가 맡는다.
+- 공용 컨트롤은 `Controls.cs`(카드, 토글, 색상 견본, 구간 슬라이더, 키 안내)와 `FieldControls.cs`(경로·단축키 입력)에 있다. 색과 버튼 스타일은 `Appearance.cs`, 알림은 `Toast.cs`(맨 위 유지는 `WS_EX_TOPMOST`로만 한다. `TopMost` 속성은 활성화를 가져가 메인 창의 열린 드롭다운을 닫는다), 대화상자는 `CaptureWindows.cs`가 맡는다.
 - 직접 그리는 글꼴은 `Appearance.For(control, font)`로 감싼다. 시스템 배율과 다른 모니터(혼합 DPI)에서도 글자 크기가 맞는다.
 - 콤보박스(`StyledChoice`)는 자동 크기 컨트롤이다. 드롭다운 목록은 항목 높이에 맞춰 높이를 스스로 정하는데, 표 레이아웃은 자동 크기가 아닌 컨트롤의 칸을 코드가 지정한 높이(WinForms 추정치, 120 DPI에서 28px 대 실제 38px)로 잡아 아래를 자른다. 그래서 실제 높이와, 가장 긴 항목이 들어가는 폭(지정한 폭 이상, 최대 논리 220px)을 원하는 크기로 알린다. 높이나 항목이 바뀌면 위쪽 자동 크기 패널들을 다시 배치한다. 어느 패널에 넣어도 고배율·혼합 DPI에서 잘리지 않는다.
 - 파일 위치 열기(최근 결과·알림의 폴더 열기)는 `FileLocation.cs`가 셸 API(`SHOpenFolderAndSelectItems`)로 처리한다. `explorer.exe /select,경로`는 경로에 공백이 있어 인자 전체가 따옴표로 묶이면 스위치를 알아보지 못하고 문서 폴더를 연다. 파일이 없으면 폴더만 연다.

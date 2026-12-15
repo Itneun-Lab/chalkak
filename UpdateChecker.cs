@@ -157,9 +157,10 @@ internal static class UpdateChecker
     /// Downloads the installer into <paramref name="folder"/> and returns it once its SHA-256 matches the published checksum.
     /// A copy already there with the right hash is reused; anything else from earlier updates is removed first.
     /// Receiving nothing for <paramref name="readTimeout"/> (default <see cref="ReadTimeout"/>) cancels the download.
+    /// <paramref name="progress"/> gets each new whole percent, when the server sends the size.
     /// </summary>
     public static async Task<UpdatePackage> DownloadAsync(HttpClient http, UpdateRelease release, string folder, CancellationToken token,
-        TimeSpan? readTimeout = null)
+        TimeSpan? readTimeout = null, IProgress<int>? progress = null)
     {
         TimeSpan idle = readTimeout ?? ReadTimeout;
         using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -181,8 +182,10 @@ internal static class UpdateChecker
             using (HttpResponseMessage response = await http.GetAsync(release.InstallerUrl, HttpCompletionOption.ResponseHeadersRead, watchdog.Token))
             {
                 response.EnsureSuccessStatusCode();
-                if (response.Content.Headers.ContentLength > MaximumBytes)
+                long? length = response.Content.Headers.ContentLength;
+                if (length > MaximumBytes)
                     throw new InvalidDataException("설치 파일이 너무 커요.");
+                int reported = -1;
                 await using Stream source = await response.Content.ReadAsStreamAsync(watchdog.Token);
                 await using var file = new FileStream(partial, FileMode.Create, FileAccess.Write, FileShare.None);
                 using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -199,6 +202,12 @@ internal static class UpdateChecker
                         throw new InvalidDataException("설치 파일이 너무 커요.");
                     sha.AppendData(buffer, 0, read);
                     await file.WriteAsync(buffer.AsMemory(0, read), watchdog.Token);
+                    if (progress is not null && length > 0)
+                    {
+                        int percent = (int)Math.Min(100, total * 100 / length.Value);
+                        if (percent != reported)
+                            progress.Report(reported = percent);
+                    }
                 }
                 actual = Convert.ToHexStringLower(sha.GetHashAndReset());
             }

@@ -41,7 +41,8 @@ internal sealed class Toast : Form
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
-        TopMost = true;
+        // Topmost comes from WS_EX_TOPMOST in CreateParams only. With the TopMost property set as well, an update notice that
+        // appeared while a settings dropdown was open closed that dropdown (reproduced in a VM); without it the dropdown stays open.
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96, 96);
         BackColor = Appearance.Overlay;

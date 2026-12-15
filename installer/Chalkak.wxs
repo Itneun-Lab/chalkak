@@ -1,0 +1,26 @@
+﻿<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Chalkak" Manufacturer="Itneun Lab" Version="$(var.Version)"
+           UpgradeCode="8A8F9E95-5329-41AB-9FC4-145FD36905C6" Scope="perUser">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Chalkak is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="none" />
+    <Icon Id="AppIcon" SourceFile="Assets\chalkak.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Chalkak">
+          <Component Id="Application" Guid="6AAA7A90-5476-4B74-A25E-425C73744201">
+            <File Id="AppFile" Source="dist\Chalkak.exe" />
+            <File Id="LicenseFile" Source="LICENSE" Name="LICENSE.txt" />
+            <File Id="NoticeFile" Source="NOTICE" Name="NOTICE.txt" />
+            <RegistryValue Root="HKCU" Key="Software\Itneun Lab\Chalkak" Name="InstalledVersion" Type="string" Value="[ProductVersion]" KeyPath="yes" />
+            <Shortcut Id="StartShortcut" Directory="ProgramMenuFolder" Name="Chalkak" Target="[#AppFile]" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+            <RemoveFolder Id="RemoveApp" On="uninstall" />
+            <RemoveFolder Id="RemovePrograms" Directory="ProgramsFolder" On="uninstall" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <Feature Id="Main"><ComponentRef Id="Application" /></Feature>
+  </Package>
+</Wix>

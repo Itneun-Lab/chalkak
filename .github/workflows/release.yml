@@ -1,0 +1,80 @@
+﻿name: Windows installer
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Update tests
+        shell: pwsh
+        run: |
+          dotnet run --project tests/UpdateTests/UpdateTests.csproj -c Release
+          if ($LASTEXITCODE) { throw 'Update tests failed' }
+      - name: Build self-contained installer
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content Chalkak.csproj -Raw)).Project.PropertyGroup.Version
+          # A suffix such as -rc.1 makes a pre-release. Windows Installer only takes the numeric part.
+          if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') { throw 'Invalid version' }
+          $number = $version.Split('-')[0]
+          if ($env:GITHUB_REF -ne "refs/tags/v$version" -and $env:GITHUB_REF -ne 'refs/heads/main') { throw 'Tag must match project version' }
+          "VERSION=$version" >> $env:GITHUB_ENV
+          "PRERELEASE=$([int]$version.Contains('-'))" >> $env:GITHUB_ENV
+          dotnet publish Chalkak.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o dist
+          if ($LASTEXITCODE) { throw 'Publish failed' }
+          dotnet tool install wix --tool-path ./tools --version 4.0.6
+          ./tools/wix.exe build -arch x64 -d Version=$number installer/Chalkak.wxs -o "dist/Chalkak-Setup-$version.msi"
+      - name: Install, launch and uninstall
+        shell: pwsh
+        run: |
+          $msi = (Resolve-Path "dist/Chalkak-Setup-$env:VERSION.msi").Path
+          $exe = "$env:LOCALAPPDATA\Programs\Chalkak\Chalkak.exe"
+          function Invoke-Installer([string]$action) {
+            $result = Start-Process msiexec.exe -ArgumentList "$action `"$msi`" /qn /norestart /l*v setup.log" -Wait -PassThru
+            if ($result.ExitCode) { Get-Content setup.log -Tail 40; throw "MSI exit $($result.ExitCode)" }
+          }
+          Invoke-Installer /i
+          if ((Get-FileHash $exe).Hash -ne (Get-FileHash dist/Chalkak.exe).Hash) { throw 'File mismatch' }
+          $app = Start-Process $exe -PassThru
+          try {
+            if (!$app.WaitForInputIdle(30000)) { throw 'Startup timeout' }
+            Start-Sleep 3
+            $app.Refresh()
+            if ($app.HasExited -or !$app.MainWindowTitle.Contains('chalkak')) { throw 'Home window missing' }
+            Write-Host $app.MainWindowTitle
+          } finally {
+            if (!$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+            Invoke-Installer /x
+          }
+          if (Test-Path $exe) { throw 'Uninstall failed' }
+          $hash = (Get-FileHash $msi).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path $msi -Leaf)" | Set-Content "$msi.sha256" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Chalkak-Setup-${{ env.VERSION }}
+          path: |
+            dist/Chalkak-Setup-${{ env.VERSION }}.msi
+            dist/Chalkak-Setup-${{ env.VERSION }}.msi.sha256
+      # Releases are published only from the public release repository; the development repository just builds and tests.
+      - name: Publish verified MSI
+        if: github.repository == 'Itneun-Lab/chalkak' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $flags = @()
+          if ($env:PRERELEASE -eq '1') { $flags += '--prerelease' }
+          gh release create "v$env:VERSION" "dist/Chalkak-Setup-$env:VERSION.msi" "dist/Chalkak-Setup-$env:VERSION.msi.sha256" --target $env:GITHUB_SHA --title "찰칵 $env:VERSION" --notes "Windows 10·11 x64용 설치 파일입니다. MSI를 실행한 뒤 시작 메뉴에서 Chalkak을 여세요. .NET 런타임이 포함되어 있습니다." --generate-notes @flags

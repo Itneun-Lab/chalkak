@@ -32,6 +32,9 @@ internal sealed class CapturePreferences
     public Keys FullScreenHotkey { get; set; } = CaptureShortcut.DefaultFullScreen;
     public Keys ScrollHotkey { get; set; } = CaptureShortcut.DefaultScroll;
     public Keys RepeatHotkey { get; set; } = CaptureShortcut.DefaultRepeat;
+    public Keys TextHotkey { get; set; } = CaptureShortcut.DefaultText;
+    /// <summary>The OCR language last chosen on the text capture screen; null until one is chosen.</summary>
+    public string? OcrLanguage { get; set; }
     public string SaveFolder { get; set; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Chalkak");
     public List<CaptureArea> History { get; set; } = [];
@@ -67,6 +70,11 @@ internal sealed class CapturePreferences
                     (settings.RepeatHotkey == settings.ScreenshotHotkey || settings.RepeatHotkey == settings.GifHotkey ||
                      settings.RepeatHotkey == settings.FullScreenHotkey || settings.RepeatHotkey == settings.ScrollHotkey)))
                 settings.RepeatHotkey = Keys.None;
+            if (!CaptureShortcut.IsSupported(settings.TextHotkey) || (settings.TextHotkey != Keys.None &&
+                    (settings.TextHotkey == settings.ScreenshotHotkey || settings.TextHotkey == settings.GifHotkey ||
+                     settings.TextHotkey == settings.FullScreenHotkey || settings.TextHotkey == settings.ScrollHotkey ||
+                     settings.TextHotkey == settings.RepeatHotkey)))
+                settings.TextHotkey = Keys.None;
             if (!RepeatSession.Intervals.Contains(settings.RepeatInterval))
                 settings.RepeatInterval = 5;
             if (!Enum.IsDefined(settings.UpdateMode))

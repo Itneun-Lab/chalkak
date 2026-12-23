@@ -429,6 +429,9 @@ internal sealed class ResultCard : Button
     }
 }
 
+/// <summary>What a swatch stands for: its colour, or a choice that has no fixed colour.</summary>
+internal enum SwatchLook { Color, None, Sample }
+
 /// <summary>A round colour choice. Its accessible name is the colour's name.</summary>
 internal sealed class SwatchButton : Button
 {
@@ -436,6 +439,7 @@ internal sealed class SwatchButton : Button
     private bool selected;
     private Color swatch;
     private bool empty;
+    private SwatchLook look;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Color Swatch { get => swatch; set { swatch = value; Invalidate(); } }
@@ -443,6 +447,11 @@ internal sealed class SwatchButton : Button
     /// <summary>Shows a dashed ring with a plus sign, for a colour the person has not picked yet.</summary>
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool Empty { get => empty; set { empty = value; Invalidate(); } }
+
+    /// <summary><see cref="SwatchLook.None"/> shows a ring with a slash through it instead of a colour,
+    /// <see cref="SwatchLook.Sample"/> a ring around an eyedropper.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public SwatchLook Look { get => look; set { look = value; Invalidate(); } }
 
     public SwatchButton(string name, Color swatch)
     {
@@ -481,6 +490,25 @@ internal sealed class SwatchButton : Button
             g.DrawEllipse(ring, RectangleF.Inflate(outer, -1, -1));
         }
         var dot = RectangleF.Inflate(outer, -LogicalToDeviceUnits(5), -LogicalToDeviceUnits(5));
+        if (look == SwatchLook.None)
+        {
+            using var line = new Pen(hovered || selected ? Appearance.Foreground : Appearance.Muted, LogicalToDeviceUnits(1));
+            g.DrawEllipse(line, dot);
+            // From the lower left to the upper right of the ring, at 45°.
+            float inset = dot.Width * (1 - MathF.Sqrt(.5f)) / 2;
+            g.DrawLine(line, dot.Left + inset, dot.Bottom - inset, dot.Right - inset, dot.Top + inset);
+            return;
+        }
+        if (look == SwatchLook.Sample)
+        {
+            Color ink = hovered || selected ? Appearance.Foreground : Appearance.Muted;
+            using var line = new Pen(ink, LogicalToDeviceUnits(1));
+            g.DrawEllipse(line, dot);
+            float icon = dot.Width * .72f;
+            EditorIcons.Draw(g, Rectangle.Round(new RectangleF(dot.X + (dot.Width - icon) / 2, dot.Y + (dot.Height - icon) / 2, icon, icon)),
+                ink, EditorIcon.Sample);
+            return;
+        }
         if (empty)
         {
             using var dashed = new Pen(hovered ? Appearance.Foreground : Appearance.Muted, LogicalToDeviceUnits(1)) { DashStyle = DashStyle.Dot };

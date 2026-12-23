@@ -5,7 +5,7 @@ using Microsoft.VisualBasic.FileIO;
 
 namespace Chalkak;
 
-internal enum CaptureMode { Region, Gif, FullScreen, Scroll, Repeat }
+internal enum CaptureMode { Region, Gif, FullScreen, Scroll, Repeat, Text }
 
 internal sealed class ChalkakContext : ApplicationContext
 {
@@ -47,7 +47,7 @@ internal sealed class ChalkakContext : ApplicationContext
 
     public ChalkakContext()
     {
-        bool[] registered = new[] { settings.ScreenshotHotkey, settings.GifHotkey, settings.FullScreenHotkey, settings.ScrollHotkey, settings.RepeatHotkey }
+        bool[] registered = new[] { settings.ScreenshotHotkey, settings.GifHotkey, settings.FullScreenHotkey, settings.ScrollHotkey, settings.RepeatHotkey, settings.TextHotkey }
             .Where(key => key != Keys.None).Select(shortcuts.Register).ToArray();
 
         var open = Appearance.TrayItem("찰칵 열기", ShowHome);
@@ -56,17 +56,18 @@ internal sealed class ChalkakContext : ApplicationContext
         var repeat = Appearance.TrayItem("반복 캡처", async () => await CaptureAsync(CaptureMode.Repeat, fromMenu: true));
         var repeatStop = Appearance.TrayItem("반복 캡처 정지", StopRepeat);
         var scroll = Appearance.TrayItem("스크롤 캡처", async () => await CaptureAsync(CaptureMode.Scroll, fromMenu: true));
+        var text = Appearance.TrayItem("텍스트 추출", async () => await CaptureAsync(CaptureMode.Text, fromMenu: true));
         var gif = Appearance.TrayItem("GIF 녹화", async () => await CaptureAsync(CaptureMode.Gif, fromMenu: true));
         var stop = Appearance.TrayItem("GIF 녹화 정지", StopRecording);
         var folder = Appearance.TrayItem("저장 폴더 열기", OpenSaveFolder);
         var closePins = Appearance.TrayItem("모든 고정 닫기", CloseAllPins);
         var pinSeparator = new ToolStripSeparator();
         var exit = Appearance.TrayItem("종료", Exit);
-        menu.Items.AddRange([open, updateItem, new ToolStripSeparator(), region, repeat, repeatStop, scroll, gif, stop, new ToolStripSeparator(),
+        menu.Items.AddRange([open, updateItem, new ToolStripSeparator(), region, repeat, repeatStop, scroll, text, gif, stop, new ToolStripSeparator(),
             folder, closePins, pinSeparator, exit]);
-        menu.Opening += (_, _) =>
+        void RefreshMenu()
         {
-            open.Enabled = region.Enabled = repeat.Enabled = scroll.Enabled = gif.Enabled = updateItem.Enabled = !busy;
+            open.Enabled = region.Enabled = repeat.Enabled = scroll.Enabled = text.Enabled = gif.Enabled = updateItem.Enabled = !busy;
             updateItem.Visible = update is not null;
             updateItem.Enabled &= !updateDownloading;
             updateItem.Text = update is null ? "업데이트" : updateDownloading ? $"업데이트 받는 중 ({downloadPercent}%)" :
@@ -76,6 +77,7 @@ internal sealed class ChalkakContext : ApplicationContext
             region.ShortcutKeyDisplayString = shortcuts.Display(settings.ScreenshotHotkey);
             repeat.ShortcutKeyDisplayString = repeatStop.ShortcutKeyDisplayString = shortcuts.Display(settings.RepeatHotkey);
             scroll.ShortcutKeyDisplayString = shortcuts.Display(settings.ScrollHotkey);
+            text.ShortcutKeyDisplayString = shortcuts.Display(settings.TextHotkey);
             gif.ShortcutKeyDisplayString = stop.ShortcutKeyDisplayString = shortcuts.Display(settings.GifHotkey);
             stop.Visible = recording is not null;
             gif.Visible = recording is null;
@@ -83,9 +85,17 @@ internal sealed class ChalkakContext : ApplicationContext
             repeat.Visible = repeating is null;
             closePins.Visible = pins.Count > 0;
             closePins.Text = pins.Count > 1 ? $"모든 고정 닫기 ({pins.Count})" : "모든 고정 닫기";
-        };
+        }
+        menu.Opening += (_, _) => RefreshMenu();
 
         tray = new NotifyIcon { Icon = icon, Text = AppName, ContextMenuStrip = menu, Visible = true };
+        // NotifyIcon sizes and places the menu before Opening runs, so rows changed only there leave it floating
+        // away from the icon. The right button press (also sent when the menu is opened with the keyboard) comes first.
+        tray.MouseDown += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Right)
+                RefreshMenu();
+        };
         tray.MouseClick += (_, e) =>
         {
             if (e.Button == MouseButtons.Left)
@@ -122,6 +132,8 @@ internal sealed class ChalkakContext : ApplicationContext
                 await CaptureAsync(CaptureMode.FullScreen);
             else if (key == settings.ScrollHotkey)
                 await CaptureAsync(CaptureMode.Scroll);
+            else if (key == settings.TextHotkey)
+                await CaptureAsync(CaptureMode.Text);
             else if (key == settings.RepeatHotkey)
                 await CaptureAsync(CaptureMode.Repeat);
         };
@@ -458,7 +470,7 @@ internal sealed class ChalkakContext : ApplicationContext
 
     private string? ApplyShortcuts(ShortcutSet set)
     {
-        Keys[] keys = [set.Screenshot, set.Gif, set.FullScreen, set.Scroll, set.Repeat];
+        Keys[] keys = [set.Screenshot, set.Gif, set.FullScreen, set.Scroll, set.Repeat, set.Text];
         if (!keys.All(CaptureShortcut.IsSupported))
             return "지원되는 단축키를 선택해 주세요.";
         if (set.Screenshot != Keys.None && set.Screenshot == set.Gif)
@@ -476,12 +488,12 @@ internal sealed class ChalkakContext : ApplicationContext
             return $"{CaptureShortcut.Format(key)}을(를) 등록할 수 없어요. 다른 조합을 선택해 주세요.";
         }
 
-        var previous = (settings.ScreenshotHotkey, settings.GifHotkey, settings.FullScreenHotkey, settings.ScrollHotkey, settings.RepeatHotkey);
-        (settings.ScreenshotHotkey, settings.GifHotkey, settings.FullScreenHotkey, settings.ScrollHotkey, settings.RepeatHotkey) =
-            (set.Screenshot, set.Gif, set.FullScreen, set.Scroll, set.Repeat);
+        var previous = (settings.ScreenshotHotkey, settings.GifHotkey, settings.FullScreenHotkey, settings.ScrollHotkey, settings.RepeatHotkey, settings.TextHotkey);
+        (settings.ScreenshotHotkey, settings.GifHotkey, settings.FullScreenHotkey, settings.ScrollHotkey, settings.RepeatHotkey, settings.TextHotkey) =
+            (set.Screenshot, set.Gif, set.FullScreen, set.Scroll, set.Repeat, set.Text);
         if (!SavePreferences())
         {
-            (settings.ScreenshotHotkey, settings.GifHotkey, settings.FullScreenHotkey, settings.ScrollHotkey, settings.RepeatHotkey) = previous;
+            (settings.ScreenshotHotkey, settings.GifHotkey, settings.FullScreenHotkey, settings.ScrollHotkey, settings.RepeatHotkey, settings.TextHotkey) = previous;
             foreach (Keys candidate in missing)
                 shortcuts.Unregister(candidate);
             return "단축키 설정을 저장할 수 없어요.";
@@ -529,6 +541,10 @@ internal sealed class ChalkakContext : ApplicationContext
     {
         if (busy || home?.IsChoosingFolder == true)
             return;
+        // Say why text cannot be read before the capture screen opens, not after an area has been picked.
+        IReadOnlyList<OcrLanguage>? textLanguages = null;
+        if (mode == CaptureMode.Text && (textLanguages = TextLanguages()) is null)
+            return;
 
         busy = true;
         Toast.CloseAll();
@@ -573,8 +589,10 @@ internal sealed class ChalkakContext : ApplicationContext
                     break;
                 }
 
+                string? shownLanguage = textLanguages is null ? null : TextLanguageTag(textLanguages);
                 using var overlay = new CaptureOverlay(settings, mode == CaptureMode.Gif, () => SavePreferences(),
-                    scrolling: mode == CaptureMode.Scroll, repeating: mode == CaptureMode.Repeat);
+                    scrolling: mode == CaptureMode.Scroll, repeating: mode == CaptureMode.Repeat,
+                    textLanguages: textLanguages, textLanguage: shownLanguage);
                 if (overlay.ShowDialog() != DialogResult.OK)
                     return;
                 if (overlay.Action == CaptureAction.Delay)
@@ -589,6 +607,19 @@ internal sealed class ChalkakContext : ApplicationContext
                     settings.ScrollFromTop = overlay.ScrollFromTop;
                 else if (action == CaptureAction.Repeat)
                     (settings.RepeatInterval, settings.RepeatSkipSame) = (overlay.RepeatInterval, overlay.RepeatSkipSame);
+                else if (action == CaptureAction.Text)
+                {
+                    screenshot = overlay.GetPlainImage();
+                    // The text screen has no border list, so keeping its Border would reset the saved one to none.
+                    // Only a language the user switched to is saved, so an untouched list keeps following Windows.
+                    if (overlay.TextLanguage is { } chosen)
+                    {
+                        if (chosen != shownLanguage)
+                            settings.OcrLanguage = chosen;
+                    }
+                    else
+                        (settings.ScreenshotBorder, settings.ShowScreenshotCursor) = (overlay.Border, overlay.ShowCursor);
+                }
                 else if (action != CaptureAction.Record)
                 {
                     screenshot = overlay.GetScreenshot();
@@ -611,7 +642,13 @@ internal sealed class ChalkakContext : ApplicationContext
                 action = CaptureAction.Screenshot;
             }
 
-            if (screenshot is not null)
+            if (action == CaptureAction.Text && screenshot is not null)
+            {
+                using (screenshot)
+                    copied = await CopyTextAsync(screenshot);
+                Remember(area);
+            }
+            else if (screenshot is not null)
             {
                 using (screenshot)
                 {
@@ -912,6 +949,64 @@ internal sealed class ChalkakContext : ApplicationContext
                 return false;
             }
         }
+    }
+
+    /// <summary>The installed OCR languages, or null after telling the user why text cannot be read.</summary>
+    private static IReadOnlyList<OcrLanguage>? TextLanguages()
+    {
+        try
+        {
+            var languages = TextRecognition.Languages();
+            if (languages.Count > 0)
+                return languages;
+            NotifyNoTextLanguage();
+        }
+        catch (TextRecognitionException)
+        {
+            Notify("이 Windows에서는 글자 인식을 쓸 수 없어요", ToastKind.Error);
+        }
+        return null;
+    }
+
+    private static void NotifyNoTextLanguage() => Notify("글자 인식 언어가 없어요", ToastKind.Error,
+        "Windows 설정 > 시간 및 언어 > 언어 및 지역에서 언어를 추가하면 함께 설치돼요.");
+
+    private string? TextLanguageTag(IReadOnlyList<OcrLanguage> languages) =>
+        TextRecognition.ChooseLanguage(settings.OcrLanguage, TextRecognition.ProfileLanguage(), languages.Select(item => item.Tag).ToArray());
+
+    /// <summary>Reads the text in the image off the UI thread and copies it; true when text reached the clipboard.</summary>
+    private async Task<bool> CopyTextAsync(Bitmap image)
+    {
+        if (TextLanguages() is not { } languages || TextLanguageTag(languages) is not { } tag)
+            return false;
+        string name = languages.First(item => item.Tag == tag).Name;
+        Task<string> reading = Task.Run(() => TextRecognition.RecognizeAsync(image, tag));
+        if (await Task.WhenAny(reading, Task.Delay(400)) != reading)
+            Notify("글자를 읽고 있어요", ToastKind.Info, $"{name} · 큰 영역은 몇 초 걸릴 수 있어요");
+        string text;
+        try
+        {
+            text = await reading;
+        }
+        catch (TextRecognitionException ex) when (ex.Failure == TextRecognitionFailure.NoLanguage)
+        {
+            NotifyNoTextLanguage();
+            return false;
+        }
+        catch (TextRecognitionException ex)
+        {
+            Notify("이 Windows에서는 글자 인식을 쓸 수 없어요", ToastKind.Error, ex.InnerException?.Message);
+            return false;
+        }
+        if (text.Length == 0)
+        {
+            Notify("글자를 찾지 못했어요", ToastKind.Info, $"인식 언어 {name}. 영역을 넓히거나 텍스트 추출 화면에서 언어를 바꿔 보세요.");
+            return false;
+        }
+        if (!await TryClipboardAsync(() => Clipboard.SetText(text)))
+            return false;
+        Notify("글자를 복사했어요", ToastKind.Success, TextRecognition.Describe(text));
+        return true;
     }
 
     private async Task RecordAsync(Rectangle area)

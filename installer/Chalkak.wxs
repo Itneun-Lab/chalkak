@@ -16,7 +16,7 @@
             <File Id="LicenseFile" Source="LICENSE" Name="LICENSE.txt" />
             <File Id="NoticeFile" Source="NOTICE" Name="NOTICE.txt" />
             <RegistryValue Root="HKCU" Key="Software\Itneun Lab\Chalkak" Name="InstalledVersion" Type="string" Value="[ProductVersion]" KeyPath="yes" />
-            <Shortcut Id="StartShortcut" Directory="ProgramMenuFolder" Name="Chalkak" Target="[#AppFile]" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+            <Shortcut Id="StartShortcut" Directory="ProgramMenuFolder" Name="찰칵 (Chalkak)" Target="[#AppFile]" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
             <RemoveFolder Id="RemoveApp" On="uninstall" />
             <RemoveFolder Id="RemovePrograms" Directory="ProgramsFolder" On="uninstall" />
           </Component>

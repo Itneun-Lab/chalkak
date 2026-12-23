@@ -6,7 +6,8 @@ internal enum EditorIcon
 {
     Rectangle, Ellipse, Arrow, Text, Pen, Mosaic, Select, Crop, Number, EditText, Delete, Undo, Redo, Save, Pin,
     Line, Highlight, Copy, Close, Check, Plus, Minus, Fit, Region, FullScreen, Record, Stop, Timer, Clipboard,
-    Folder, History, Settings, Keyboard, Image, OpenExternal, More, Cursor, Monitor, ChevronDown, Info, Opacity, Window, Scroll, Repeat
+    Folder, History, Settings, Keyboard, Image, OpenExternal, More, Cursor, Monitor, ChevronDown, Info, Opacity, Window, Scroll, Repeat,
+    Erase, Sample
 }
 
 /// <summary>Line icons drawn on a 20 × 20 grid so they stay sharp at any DPI.</summary>
@@ -252,6 +253,24 @@ internal static class EditorIcons
                 Line(new(5, 13.5f), new(7.5f, 13.5f));
                 Line(new(15.5f, 3.5f), new(15.5f, 16));
                 Line(new(12.8f, 13.3f), new(15.5f, 16), new(18.2f, 13.3f));
+                break;
+            case EditorIcon.Erase:
+                // A dashed selection with a solid patch over its middle.
+                Line(new(2.5f, 5.5f), new(2.5f, 3.5f), new(4.5f, 3.5f));
+                Line(new(8.5f, 3.5f), new(11.5f, 3.5f));
+                Line(new(15.5f, 3.5f), new(17.5f, 3.5f), new(17.5f, 5.5f));
+                Line(new(17.5f, 9), new(17.5f, 11));
+                Line(new(17.5f, 14.5f), new(17.5f, 16.5f), new(15.5f, 16.5f));
+                Line(new(11.5f, 16.5f), new(8.5f, 16.5f));
+                Line(new(4.5f, 16.5f), new(2.5f, 16.5f), new(2.5f, 14.5f));
+                Line(new(2.5f, 11), new(2.5f, 9));
+                Appearance.FillRounded(graphics, new RectangleF(5.5f, 6.8f, 9, 6.4f), 1.2f, color);
+                break;
+            case EditorIcon.Sample:
+                // Eyedropper: bulb at the top right, collar across the neck, glass tube down to the tip.
+                graphics.FillEllipse(brush, 11.8f, 2.2f, 6, 6);
+                Line(new(10, 6), new(14, 10));
+                Line(new(11, 7), new(4.5f, 13.5f), new(3.5f, 16.5f), new(6.5f, 15.5f), new(13, 9));
                 break;
         }
         graphics.Restore(state);

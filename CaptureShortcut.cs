@@ -1,6 +1,6 @@
 namespace Chalkak;
 
-internal readonly record struct ShortcutSet(Keys Screenshot, Keys Gif, Keys FullScreen, Keys Scroll, Keys Repeat);
+internal readonly record struct ShortcutSet(Keys Screenshot, Keys Gif, Keys FullScreen, Keys Scroll, Keys Repeat, Keys Text);
 
 internal static class CaptureShortcut
 {
@@ -9,6 +9,7 @@ internal static class CaptureShortcut
     public const Keys DefaultFullScreen = Keys.None;
     public const Keys DefaultScroll = Keys.None;
     public const Keys DefaultRepeat = Keys.None;
+    public const Keys DefaultText = Keys.None;
 
     // Letters, digits and function keys need two modifiers so a global hotkey never swallows ordinary typing or app shortcuts.
     private static readonly Keys[] ComboModifiers = [Keys.Control | Keys.Shift, Keys.Control | Keys.Alt,

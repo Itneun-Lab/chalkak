@@ -15,8 +15,9 @@ internal sealed class ShortcutPage : Panel
         var fullScreen = new ShortcutBox("전체 화면 키", settings.FullScreenHotkey);
         var repeat = new ShortcutBox("반복 캡처 키", settings.RepeatHotkey);
         var scroll = new ShortcutBox("스크롤 캡처 키", settings.ScrollHotkey);
+        var text = new ShortcutBox("텍스트 추출 키", settings.TextHotkey);
         var gif = new ShortcutBox("GIF 녹화 키", settings.GifHotkey);
-        boxes = [screenshot, fullScreen, repeat, scroll, gif];
+        boxes = [screenshot, fullScreen, repeat, scroll, text, gif];
 
         var card = new CardTable { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(18, 4, 14, 4) };
         card.Controls.Add(Row("캡처", "구획 또는 드래그로 영역 지정", EditorIcon.Region, screenshot));
@@ -26,6 +27,8 @@ internal sealed class ShortcutPage : Panel
         card.Controls.Add(Row("반복 캡처", "반복 중에는 캡처 키로 한 장, 이 키로 정지", EditorIcon.Repeat, repeat));
         card.Controls.Add(Divider());
         card.Controls.Add(Row("스크롤 캡처", "긴 웹 페이지를 끝까지 이어서 캡처", EditorIcon.Scroll, scroll));
+        card.Controls.Add(Divider());
+        card.Controls.Add(Row("텍스트 추출", "고른 영역의 글자를 읽어 클립보드에 복사", EditorIcon.Text, text));
         card.Controls.Add(Divider());
         card.Controls.Add(Row("GIF 녹화", "녹화 중에 다시 누르면 정지해요", EditorIcon.Record, gif));
 
@@ -50,7 +53,11 @@ internal sealed class ShortcutPage : Panel
         status.MaximumSize = new Size(470, 0);
         actions.Controls.AddRange([save, reset, status]);
 
-        Controls.Add(stack);
+        // Six rows no longer fit above the buttons on a short window, so the list scrolls and the buttons stay at the bottom.
+        var body = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Margin = Padding.Empty, BackColor = Appearance.Background };
+        Appearance.DarkScrollBars(body);
+        body.Controls.Add(stack);
+        Controls.Add(body);
         Controls.Add(actions);
 
         foreach (ShortcutBox box in boxes)
@@ -58,7 +65,7 @@ internal sealed class ShortcutPage : Panel
 
         save.Click += (_, _) =>
         {
-            string? error = apply(new ShortcutSet(screenshot.Value, gif.Value, fullScreen.Value, scroll.Value, repeat.Value));
+            string? error = apply(new ShortcutSet(screenshot.Value, gif.Value, fullScreen.Value, scroll.Value, repeat.Value, text.Value));
             status.ForeColor = error is null ? Appearance.Success : Appearance.Danger;
             status.Text = error ?? "단축키를 저장했어요";
         };
@@ -69,6 +76,7 @@ internal sealed class ShortcutPage : Panel
             fullScreen.Value = CaptureShortcut.DefaultFullScreen;
             scroll.Value = CaptureShortcut.DefaultScroll;
             repeat.Value = CaptureShortcut.DefaultRepeat;
+            text.Value = CaptureShortcut.DefaultText;
             status.Text = "";
         };
     }
@@ -77,7 +85,7 @@ internal sealed class ShortcutPage : Panel
 
     private static Control Row(string title, string detail, EditorIcon icon, ShortcutBox box)
     {
-        var row = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, Margin = new Padding(0, 10, 0, 10), BackColor = Appearance.Card };
+        var row = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, Margin = new Padding(0, 9, 0, 9), BackColor = Appearance.Card };
         row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));

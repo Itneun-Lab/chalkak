@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 
 namespace Chalkak;
 
-internal enum CaptureAction { Screenshot, Copy, Edit, Save, Pin, Record, Scroll, Repeat, Delay }
+internal enum CaptureAction { Screenshot, Copy, Edit, Save, Pin, Record, Scroll, Repeat, Delay, Text }
 
 /// <summary>
 /// The full-desktop selection screen. It shows a frozen snapshot of every monitor; the user hovers a part of a window (or its
@@ -19,6 +19,9 @@ internal sealed class CaptureOverlay : Form
     private readonly bool recording;
     private readonly bool scrolling;
     private readonly bool repeating;
+    private readonly bool reading;
+    private readonly ComboBox? language;
+    private readonly IReadOnlyList<OcrLanguage> languages = [];
     private readonly CheckBox? fromTop;
     private readonly ComboBox? interval;
     private readonly CheckBox? skipSame;
@@ -64,32 +67,39 @@ internal sealed class CaptureOverlay : Form
     public bool RepeatSkipSame => skipSame?.Checked == true;
     /// <summary>With <see cref="CaptureAction.Delay"/>, how long to wait before the screen is read again.</summary>
     public int DelaySeconds { get; private set; }
-    /// <summary>The ordinary screenshot mode, as opposed to choosing an area to record, to scroll or to capture repeatedly.</summary>
-    private bool Snapping => !recording && !scrolling && !repeating;
+    /// <summary>The OCR language chosen on the text capture screen; null on the other screens.</summary>
+    public string? TextLanguage => language is null ? null : languages[Math.Max(0, language.SelectedIndex)].Tag;
+    /// <summary>The ordinary screenshot mode, as opposed to choosing an area to record, to scroll, to capture repeatedly or to read its text.</summary>
+    private bool Snapping => !recording && !scrolling && !repeating && !reading;
 
-    public CaptureOverlay(CapturePreferences settings, bool recording, Action? savePreferences = null, bool scrolling = false, bool repeating = false)
-        : this(settings, recording, savePreferences, SystemInformation.VirtualScreen, null, null, null, scrolling, repeating)
+    public CaptureOverlay(CapturePreferences settings, bool recording, Action? savePreferences = null, bool scrolling = false, bool repeating = false,
+        IReadOnlyList<OcrLanguage>? textLanguages = null, string? textLanguage = null)
+        : this(settings, recording, savePreferences, SystemInformation.VirtualScreen, null, null, null, scrolling, repeating, textLanguages, textLanguage)
     {
     }
 
     /// <summary>Lets a test supply the desktop, monitors, window targets and snapshot instead of reading the real screen.</summary>
     internal CaptureOverlay(CapturePreferences settings, bool recording, Action? savePreferences, Rectangle desktop,
-        Rectangle[]? monitorBounds, Rectangle[]? targets, Bitmap? image, bool scrolling = false, bool repeating = false)
+        Rectangle[]? monitorBounds, Rectangle[]? targets, Bitmap? image, bool scrolling = false, bool repeating = false,
+        IReadOnlyList<OcrLanguage>? textLanguages = null, string? textLanguage = null)
     {
         this.desktop = desktop;
         this.scrolling = scrolling = scrolling && !recording;
         this.repeating = repeating = repeating && !recording && !scrolling;
+        reading = textLanguages is not null && !recording && !scrolling && !repeating;
+        languages = textLanguages ?? [];
         monitors = monitorBounds ?? DesktopCapture.Monitors();
         windows = recording ? [] : targets ?? WindowTargets.Visible(desktop, includePages: scrolling, includeRegions: !scrolling);
         snapshot = image ?? DesktopCapture.Grab(desktop);
-        if (!recording && !scrolling && !repeating && image is null)
+        if (!recording && !scrolling && !repeating && !reading && image is null)
             pointer = ScreenPointer.Snapshot();
         history = settings.History.Select(item => item.Bounds)
             .Where(area => desktop.Contains(area) && DesktopCapture.IsVisible(area, monitors)).ToArray();
         this.recording = recording;
         hintMonitor = MonitorAt(MousePosition);
 
-        Text = recording ? "찰칵 · GIF 영역 선택" : scrolling ? "찰칵 · 스크롤 캡처 영역 선택" : repeating ? "찰칵 · 반복 캡처 영역 선택" : "찰칵 · 캡처 영역 선택";
+        Text = recording ? "찰칵 · GIF 영역 선택" : scrolling ? "찰칵 · 스크롤 캡처 영역 선택" : repeating ? "찰칵 · 반복 캡처 영역 선택"
+            : reading ? "찰칵 · 텍스트 추출 영역 선택" : "찰칵 · 캡처 영역 선택";
         FormBorderStyle = FormBorderStyle.None;
         AutoScaleMode = AutoScaleMode.None;
         StartPosition = FormStartPosition.Manual;
@@ -113,7 +123,7 @@ internal sealed class CaptureOverlay : Form
         toolbar.Visible = false;
         toolbar.WrapContents = true;
 
-        showCursor = Toggle("커서 표시", recording ? settings.ShowGifCursor : !scrolling && !repeating && settings.ShowScreenshotCursor,
+        showCursor = Toggle("커서 표시", recording ? settings.ShowGifCursor : !scrolling && !repeating && !reading && settings.ShowScreenshotCursor,
             recording ? "녹화한 GIF에 마우스 포인터를 넣어요" : "캡처에 마우스 포인터를 넣어요. 영역 안을 클릭하면 그 자리에 고정돼요");
         showCursor.CheckedChanged += (_, _) =>
         {
@@ -205,6 +215,11 @@ internal sealed class CaptureOverlay : Form
             primary = AddAction("반복 시작", CaptureAction.Repeat, ButtonTone.Primary, EditorIcon.Repeat,
                 key.Length > 0 ? $"Enter · 영역 더블클릭  ·  반복 중에 {key}를 누르면 한 장 더 찍어요" : "Enter · 영역 더블클릭  ·  저장 폴더 안의 새 폴더에 PNG로 저장해요");
         }
+        else if (reading)
+        {
+            primary = AddAction("텍스트 복사", CaptureAction.Text, ButtonTone.Primary, EditorIcon.Text,
+                "Enter · Ctrl+Shift+C · 영역 더블클릭  ·  영역의 글자를 읽어 클립보드에 복사해요");
+        }
         else
         {
             border = AddChoice("테두리", 96, ["없음", "흰색", "차콜", "하늘색"], Enum.IsDefined(settings.ScreenshotBorder) ? (int)settings.ScreenshotBorder : 0);
@@ -215,6 +230,7 @@ internal sealed class CaptureOverlay : Form
             AddAction("편집", CaptureAction.Edit, ButtonTone.Secondary, EditorIcon.Pen, "주석 편집기에서 열기  ·  Ctrl+E");
             AddAction("저장", CaptureAction.Save, ButtonTone.Secondary, EditorIcon.Save, "PNG·JPEG로 저장  ·  Ctrl+S");
             AddAction("고정", CaptureAction.Pin, ButtonTone.Secondary, EditorIcon.Pin, "화면 위에 띄워 두기  ·  Ctrl+T");
+            AddAction("텍스트", CaptureAction.Text, ButtonTone.Secondary, EditorIcon.Text, "글자를 읽어 텍스트로 복사  ·  Ctrl+Shift+C");
         }
         AcceptButton = primary;
 
@@ -255,6 +271,16 @@ internal sealed class CaptureOverlay : Form
                 };
                 topBar.Controls.Add(monitor);
             }
+        }
+        if (reading && languages.Count > 0)
+        {
+            topBar.Controls.Add(Divider());
+            int chosen = Math.Max(0, languages.ToList().FindIndex(item => item.Tag == textLanguage));
+            language = AddChoice("언어", 150, languages.Select(item => item.Name).ToArray(), chosen, topBar);
+            tips.SetToolTip(language, "글자를 읽을 언어예요. 목록은 Windows에 설치된 언어를 따르고, 고른 언어는 다음에도 써요");
+            // Keep focus off the list: typed letters would otherwise switch the language by its first letter.
+            language.TabStop = false;
+            language.DropDownClosed += (_, _) => BeginInvoke(() => ActiveControl = null);
         }
         Controls.Add(topBar);
         Track(topBar);
@@ -303,7 +329,7 @@ internal sealed class CaptureOverlay : Form
         return button;
     }
 
-    private ComboBox AddChoice(string name, int width, string[] values, int selectedIndex)
+    private ComboBox AddChoice(string name, int width, string[] values, int selectedIndex, Control? parent = null)
     {
         var pair = new TableLayoutPanel
         {
@@ -320,7 +346,7 @@ internal sealed class CaptureOverlay : Form
         choice.Margin = Padding.Empty;
         pair.Controls.Add(label, 0, 0);
         pair.Controls.Add(choice, 1, 0);
-        toolbar.Controls.Add(pair);
+        (parent ?? toolbar).Controls.Add(pair);
         return choice;
     }
 
@@ -353,6 +379,9 @@ internal sealed class CaptureOverlay : Form
         if (!next.IsEmpty)
             Invalidate(Rectangle.Inflate(next, shadow, shadow));
     }
+
+    /// <summary>The selected part of the snapshot without the border or the pointer, for reading its text.</summary>
+    public Bitmap GetPlainImage() => snapshot.Clone(selected, PixelFormat.Format24bppRgb);
 
     public Bitmap GetScreenshot()
     {
@@ -572,7 +601,7 @@ internal sealed class CaptureOverlay : Form
                 UpdateSelection(recalled);
                 ShowToolbar();
                 return true;
-            case Keys.Space when !toolbar.Visible && (dragStart is null || keyboardSelecting):
+            case Keys.Space when !toolbar.Visible && !IsChoosingOption && (dragStart is null || keyboardSelecting):
                 Point location = PointToClient(MousePosition);
                 if (keyboardSelecting)
                     FinishDrag(location);
@@ -581,6 +610,9 @@ internal sealed class CaptureOverlay : Form
                 return true;
             case Keys.C when magnifier is { } lens && !IsChoosingOption:
                 CopyColor(lens.Point);
+                return true;
+            case Keys.Control | Keys.Shift | Keys.C when toolbar.Visible && (Snapping || reading) && !IsChoosingOption:
+                Choose(CaptureAction.Text);
                 return true;
             case Keys.Control | Keys.C when toolbar.Visible && Snapping && !IsChoosingOption:
                 Choose(CaptureAction.Copy);
@@ -720,15 +752,25 @@ internal sealed class CaptureOverlay : Form
         }
 
         UpdatePointer(location);
+        bool resized = dragEdge != SelectionEdge.None;
         dragStart = null;
         dragEdge = SelectionEdge.None;
         clickPending = false;
         keyboardSelecting = false;
         Capture = false;
         // A plain click while choosing a GIF area would otherwise leave a 1 × 1 px selection.
-        bool accidental = selected.Width < 3 && selected.Height < 3;
+        // On the text capture screen a sliver thinner than a line of text would be read at once and close the screen.
+        bool accidental = reading && !resized ? selected.Width < 6 || selected.Height < 6 : selected.Width < 3 && selected.Height < 3;
         if (!accidental && DesktopCapture.IsVisible(Area, monitors))
+        {
+            if (reading && !resized)
+            {
+                // The text capture screen copies as soon as an area is picked; a recalled (R) or resized area keeps the toolbar.
+                Choose(CaptureAction.Text);
+                return;
+            }
             ShowToolbar();
+        }
         else
             UpdateSelection(Rectangle.Empty);
         UpdateGuide();
@@ -766,7 +808,7 @@ internal sealed class CaptureOverlay : Form
     }
 
     private bool IsChoosingOption => border?.DroppedDown == true || frameRate?.DroppedDown == true || preset?.DroppedDown == true ||
-        interval?.DroppedDown == true;
+        interval?.DroppedDown == true || language?.DroppedDown == true;
 
     private void Nudge(Point offset)
     {
@@ -940,7 +982,8 @@ internal sealed class CaptureOverlay : Form
             // Inside the selection: a double-click runs the main action, a drag moves the area and a click pins the pointer.
             if (clicks >= 2)
             {
-                Choose(recording ? CaptureAction.Record : scrolling ? CaptureAction.Scroll : repeating ? CaptureAction.Repeat : CaptureAction.Copy);
+                Choose(recording ? CaptureAction.Record : scrolling ? CaptureAction.Scroll : repeating ? CaptureAction.Repeat
+                    : reading ? CaptureAction.Text : CaptureAction.Copy);
                 return;
             }
             dragStart = location;
@@ -1029,12 +1072,14 @@ internal sealed class CaptureOverlay : Form
             string prefix = historyIndex >= 0 ? $"이전 영역 {history.Length - historyIndex}/{history.Length}   {recall}   " : "";
             string pointerHint = !recording && ShowCursor && pointer is not null
                 ? pointerLocked ? "[클릭] 커서 위치 다시 고정   " : "[클릭] 커서 위치 고정   " : "";
-            text = $"{prefix}{pointerHint}[드래그] 이동   [가장자리] 크기   [Enter] {(recording ? "녹화" : scrolling ? "스크롤 캡처" : repeating ? "반복 시작" : "복사")}   [우클릭] 다시 선택   [Esc] 닫기";
+            text = $"{prefix}{pointerHint}[드래그] 이동   [가장자리] 크기   [Enter] {(recording ? "녹화" : scrolling ? "스크롤 캡처" : repeating ? "반복 시작" : reading ? "텍스트 복사" : "복사")}   [우클릭] 다시 선택   [Esc] 닫기";
         }
         else if (scrolling)
             text = $"[클릭] 창·웹 페이지 선택   [드래그] 영역 지정   [더블클릭] 바로 시작   [Space] 정밀 선택   {recall}   [Esc] 닫기";
         else if (repeating)
             text = $"[클릭] 구획 선택(제목줄은 창 전체)   [드래그] 영역 지정   [더블클릭] 바로 시작   [Space] 정밀 선택   {recall}   [Esc] 닫기";
+        else if (reading)
+            text = $"[클릭] 구획 선택(제목줄은 창 전체)   [드래그] 영역 지정   고르면 바로 글자를 복사해요   [Space] 정밀 선택   {recall}   [Esc] 닫기";
         else if (recording)
             text = $"[드래그] 녹화 영역 지정   최대 {GifRecorder.MaximumSeconds}초   [Space] 정밀 선택   {recall}   [Esc] 닫기";
         else

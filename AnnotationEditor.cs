@@ -29,7 +29,8 @@ internal sealed class AnnotationEditor : Form
         [
             new(AnnotationKind.Text, "텍스트", EditorIcon.Text, Keys.T, "텍스트 (T)"),
             new(AnnotationKind.Number, "번호", EditorIcon.Number, Keys.N, "번호 (N)"),
-            new(AnnotationKind.Mosaic, "모자이크", EditorIcon.Mosaic, Keys.M, "모자이크 (M)")
+            new(AnnotationKind.Mosaic, "모자이크", EditorIcon.Mosaic, Keys.M, "모자이크 (M)"),
+            new(AnnotationKind.Erase, "지우기", EditorIcon.Erase, Keys.X, "지우기 (X) · Shift: 정사각형")
         ]
     ];
 
@@ -104,33 +105,10 @@ internal sealed class AnnotationEditor : Form
         var hint = Ui.Muted("", new Padding(0, 0, 0, 16));
         hint.MaximumSize = new Size(196, 0);
 
-        var swatches = new List<SwatchButton>();
-        var custom = new SwatchButton("사용자 지정 색상", Appearance.Surface) { Empty = true };
-        var swatchPanel = new FlowLayoutPanel
-        {
-            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, Margin = Padding.Empty,
-            MaximumSize = new Size(200, 0), BackColor = Color.Transparent
-        };
-        foreach (var (name, value) in Palette)
-        {
-            var swatch = new SwatchButton(name, value);
-            tips.SetToolTip(swatch, name);
-            swatch.Click += (_, _) => PickColor(value);
-            swatches.Add(swatch);
-            swatchPanel.Controls.Add(swatch);
-        }
-        tips.SetToolTip(custom, "다른 색 고르기");
-        custom.Click += (_, _) =>
-        {
-            using var dialog = new ColorDialog { Color = custom.Empty ? canvas.SelectedColor ?? canvas.MarkColor : custom.Swatch, FullOpen = true, AnyColor = true };
-            if (dialog.ShowDialog(this) != DialogResult.OK)
-                return;
-            Color chosen = Color.FromArgb(255, dialog.Color.R, dialog.Color.G, dialog.Color.B);
-            custom.Swatch = chosen;
-            custom.Empty = false;
-            PickColor(chosen);
-        };
-        swatchPanel.Controls.Add(custom);
+        var colors = new SwatchRow(tips, "", null, () => canvas.SelectedColor ?? canvas.MarkColor);
+        // Stands for a null fill: no fill on a shape, the surrounding colour on an erased area.
+        var autoFill = new SwatchButton("채우기 없음", Appearance.Surface) { Look = SwatchLook.None };
+        var fills = new SwatchRow(tips, "채우기 ", autoFill, () => CurrentFill() ?? canvas.MarkColor);
 
         var weight = Appearance.Choice("두께", 196);
         weight.Items.AddRange(["얇게", "보통", "굵게", "아주 굵게"]);
@@ -142,9 +120,16 @@ internal sealed class AnnotationEditor : Form
         var strength = Appearance.Choice("모자이크 강도", 196);
         strength.Items.AddRange(["약함", "보통", "강함", "매우 강함"]);
         tips.SetToolTip(strength, "강할수록 픽셀 블록이 커져요");
+        var borderOpacity = Appearance.Choice("테두리 투명도", 196);
+        borderOpacity.Items.AddRange(MarkStyle.BorderLabels);
+        var fillOpacity = Appearance.Choice("채우기 투명도", 196);
+        fillOpacity.Items.AddRange(MarkStyle.FillLabels);
 
-        var colorField = NewField("색상", swatchPanel);
+        var colorField = NewField("색상", colors.Panel);
         var weightField = NewField("두께", weight);
+        var borderField = NewField("테두리 투명도", borderOpacity);
+        var fillField = NewField("채우기", fills.Panel);
+        var fillOpacityField = NewField("채우기 투명도", fillOpacity);
         var textField = NewField("글자 크기", textSize);
         var numberField = NewField("번호 크기", badgeSize);
         var mosaicField = NewField("모자이크 강도", strength);
@@ -173,7 +158,7 @@ internal sealed class AnnotationEditor : Form
             Padding = new Padding(20, 20, 12, 16), BackColor = Appearance.Sidebar
         };
         var sidebarOrder = new List<Control> { overline, title, hint };
-        foreach (Field field in new[] { colorField, weightField, textField, numberField, mosaicField })
+        foreach (Field field in new[] { colorField, weightField, borderField, fillField, fillOpacityField, textField, numberField, mosaicField })
             sidebarOrder.AddRange([field.Caption, field.Input]);
         sidebarOrder.AddRange([objectActions, keys]);
         properties.Controls.AddRange(sidebarOrder.ToArray());
@@ -182,21 +167,9 @@ internal sealed class AnnotationEditor : Form
         sidebar.Controls.Add(properties);
 
         bool syncing = false;
-        void ShowColor(Color color)
-        {
-            bool matched = false;
-            foreach (SwatchButton swatch in swatches)
-            {
-                swatch.Selected = swatch.Swatch.ToArgb() == color.ToArgb();
-                matched |= swatch.Selected;
-            }
-            if (!matched)
-            {
-                custom.Swatch = color;
-                custom.Empty = false;
-            }
-            custom.Selected = !matched;
-        }
+        // A selected mark without a fill is not the same as having no selected mark, so ask which applies first.
+        Color? CurrentFill() => canvas.HasSelectedFill ? canvas.SelectedFill
+            : canvas.Kind == AnnotationKind.Erase ? canvas.EraseFill : canvas.MarkFill;
         void SyncOptions()
         {
             AnnotationKind? selected = canvas.SelectedKind;
@@ -206,15 +179,36 @@ internal sealed class AnnotationEditor : Form
             string advice = Hint(canvas.Kind, selected);
             hint.AccessibleName = advice;
             hint.Text = Ui.BreakAtSpaces(advice, hint.Font, hint.LogicalToDeviceUnits(192));
-            colorField.Visible = AnnotationCanvas.UsesColor(kind);
-            weightField.Visible = AnnotationCanvas.UsesWeight(kind);
+            bool bordered = AnnotationCanvas.UsesBorder(kind);
+            int border = canvas.SelectedBorder ?? canvas.MarkBorder;
+            // Without a border its colour and thickness change nothing, so they are hidden.
+            bool noBorder = bordered && border == 0;
+            Color? fill = CurrentFill();
+            colorField.Caption.Text = bordered ? "테두리 색" : "색상";
+            colorField.Visible = AnnotationCanvas.UsesColor(kind) && !noBorder;
+            weightField.Visible = AnnotationCanvas.UsesWeight(kind) && !noBorder;
+            borderField.Visible = bordered;
+            fillField.Visible = AnnotationCanvas.UsesFill(kind);
+            bool erasing = kind == AnnotationKind.Erase;
+            fillField.Caption.Text = erasing ? "채울 색" : "채우기";
+            string autoName = erasing ? "주변 색" : "채우기 없음";
+            if (autoFill.AccessibleName != autoName)
+            {
+                autoFill.AccessibleName = autoName;
+                autoFill.Look = erasing ? SwatchLook.Sample : SwatchLook.None;
+                tips.SetToolTip(autoFill, autoName);
+            }
+            fillOpacityField.Visible = bordered && fill is not null;
             textField.Visible = kind == AnnotationKind.Text;
             numberField.Visible = kind == AnnotationKind.Number;
             mosaicField.Visible = kind == AnnotationKind.Mosaic;
             objectActions.Visible = selected is not null;
             editText.Visible = canvas.CanEditText;
-            ShowColor(canvas.SelectedColor ?? canvas.MarkColor);
+            colors.Show(canvas.SelectedColor ?? canvas.MarkColor);
+            fills.Show(fill);
             syncing = true;
+            borderOpacity.SelectedIndex = Array.IndexOf(MarkStyle.BorderOpacities, border);
+            fillOpacity.SelectedIndex = Array.IndexOf(MarkStyle.FillOpacities, canvas.SelectedFillOpacity ?? canvas.MarkFillOpacity);
             weight.SelectedIndex = Array.IndexOf(Weights, canvas.SelectedWeight ?? canvas.MarkWeight);
             textSize.SelectedIndex = Array.IndexOf(TextScales, canvas.SelectedTextScale ?? canvas.TextScale);
             badgeSize.SelectedIndex = Array.IndexOf(NumberSizes, canvas.SelectedNumberDiameter ?? canvas.NumberDiameter);
@@ -243,7 +237,13 @@ internal sealed class AnnotationEditor : Form
         void PickColor(Color color)
         {
             canvas.SetColor(color);
-            ShowColor(canvas.SelectedColor ?? canvas.MarkColor);
+            colors.Show(canvas.SelectedColor ?? canvas.MarkColor);
+        }
+        void PickFill(Color? color)
+        {
+            canvas.SetFill(color);
+            // Without a selection the canvas raises no event, and the choice can show or hide other fields.
+            UpdateToolbar();
         }
         chooseTool = kind =>
         {
@@ -251,6 +251,23 @@ internal sealed class AnnotationEditor : Form
             UpdateToolbar();
         };
 
+        colors.Picked += PickColor;
+        fills.Picked += color => PickFill(color);
+        autoFill.Click += (_, _) => PickFill(null);
+        borderOpacity.SelectedIndexChanged += (_, _) =>
+        {
+            if (syncing || borderOpacity.SelectedIndex < 0)
+                return;
+            canvas.SetBorder(MarkStyle.BorderOpacities[borderOpacity.SelectedIndex]);
+            UpdateToolbar();
+        };
+        fillOpacity.SelectedIndexChanged += (_, _) =>
+        {
+            if (syncing || fillOpacity.SelectedIndex < 0)
+                return;
+            canvas.SetFillOpacity(MarkStyle.FillOpacities[fillOpacity.SelectedIndex]);
+            UpdateToolbar();
+        };
         weight.SelectedIndexChanged += (_, _) =>
         {
             if (!syncing && weight.SelectedIndex >= 0)
@@ -552,6 +569,76 @@ internal sealed class AnnotationEditor : Form
         return new Field(Ui.Overline(title, new Padding(0, 0, 0, 8)), input);
     }
 
+    /// <summary>A row of swatches: an optional first choice without a fixed colour, the palette, then a custom colour.</summary>
+    private sealed class SwatchRow
+    {
+        private readonly SwatchButton? special;
+        private readonly List<SwatchButton> swatches = [];
+        private readonly SwatchButton custom;
+
+        /// <summary>A palette or custom colour was chosen. The special swatch does not raise it.</summary>
+        public event Action<Color>? Picked;
+
+        public FlowLayoutPanel Panel { get; } = new()
+        {
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, Margin = Padding.Empty,
+            MaximumSize = new Size(200, 0), BackColor = Color.Transparent
+        };
+
+        /// <param name="prefix">Put before the accessible names, so that two rows of the same colours can be told apart.</param>
+        /// <param name="special">Shown first and selected when the colour is null. The caller handles its click.</param>
+        /// <param name="start">The colour the dialog opens with before a custom colour has been picked.</param>
+        public SwatchRow(ToolTip tips, string prefix, SwatchButton? special, Func<Color> start)
+        {
+            this.special = special;
+            if (special is not null)
+            {
+                tips.SetToolTip(special, special.AccessibleName);
+                Panel.Controls.Add(special);
+            }
+            foreach (var (name, value) in Palette)
+            {
+                var swatch = new SwatchButton(prefix + name, value);
+                tips.SetToolTip(swatch, name);
+                swatch.Click += (_, _) => Picked?.Invoke(value);
+                swatches.Add(swatch);
+                Panel.Controls.Add(swatch);
+            }
+            custom = new SwatchButton(prefix + "사용자 지정 색상", Appearance.Surface) { Empty = true };
+            tips.SetToolTip(custom, "다른 색 고르기");
+            custom.Click += (_, _) =>
+            {
+                using var dialog = new ColorDialog { Color = custom.Empty ? start() : custom.Swatch, FullOpen = true, AnyColor = true };
+                if (dialog.ShowDialog(custom.FindForm()) != DialogResult.OK)
+                    return;
+                Color chosen = Color.FromArgb(255, dialog.Color.R, dialog.Color.G, dialog.Color.B);
+                custom.Swatch = chosen;
+                custom.Empty = false;
+                Picked?.Invoke(chosen);
+            };
+            Panel.Controls.Add(custom);
+        }
+
+        /// <summary>Marks the swatch for a colour, keeping one outside the palette in the custom swatch.</summary>
+        public void Show(Color? color)
+        {
+            if (special is not null)
+                special.Selected = color is null;
+            bool matched = color is null;
+            foreach (SwatchButton swatch in swatches)
+            {
+                swatch.Selected = swatch.Swatch.ToArgb() == color?.ToArgb();
+                matched |= swatch.Selected;
+            }
+            if (!matched && color is Color other)
+            {
+                custom.Swatch = other;
+                custom.Empty = false;
+            }
+            custom.Selected = !matched;
+        }
+    }
+
     /// <summary>A caption and its input, placed directly in the sidebar so a combo box that grows after a DPI change is never clipped.</summary>
     private sealed record Field(Label Caption, Control Input)
     {
@@ -576,6 +663,7 @@ internal sealed class AnnotationEditor : Form
         AnnotationKind.Text => "텍스트",
         AnnotationKind.Number => "번호",
         AnnotationKind.Mosaic => "모자이크",
+        AnnotationKind.Erase => "지우기",
         AnnotationKind.Crop => "자르기",
         _ => "선택"
     };
@@ -584,7 +672,8 @@ internal sealed class AnnotationEditor : Form
     {
         AnnotationKind.Text => "끌어서 옮기고, 더블클릭하면 내용을 고칠 수 있어요.",
         AnnotationKind.Arrow or AnnotationKind.Line => "끝점을 끌어 방향과 길이를 바꿔요. 화살표 키로 1px씩 옮겨요.",
-        AnnotationKind.Rectangle or AnnotationKind.Ellipse or AnnotationKind.Mosaic => "모서리를 끌어 크기를 바꾸고, 안쪽을 끌어 옮겨요.",
+        AnnotationKind.Rectangle or AnnotationKind.Ellipse or AnnotationKind.Mosaic or AnnotationKind.Erase =>
+            "모서리를 끌어 크기를 바꾸고, 안쪽을 끌어 옮겨요.",
         not null => "끌어서 옮기거나 화살표 키로 1px씩 옮겨요.",
         null => tool switch
         {
@@ -597,6 +686,7 @@ internal sealed class AnnotationEditor : Form
             AnnotationKind.Text => "글자를 넣을 곳을 클릭하세요. 기존 텍스트를 클릭하면 고칠 수 있어요.",
             AnnotationKind.Number => "클릭할 때마다 1, 2, 3… 순서대로 번호를 붙여요.",
             AnnotationKind.Mosaic => "가릴 영역을 드래그하세요. 그린 뒤 강도를 바꿀 수 있어요.",
+            AnnotationKind.Erase => "지울 영역을 드래그하세요. 기본은 주변 색으로 채워요.",
             _ => ""
         }
     };

@@ -4,7 +4,7 @@ using System.Drawing.Imaging;
 
 namespace Chalkak;
 
-internal enum AnnotationKind { Rectangle, Ellipse, Arrow, Text, Pen, Mosaic, Select, Crop, Number, Line, Highlight }
+internal enum AnnotationKind { Rectangle, Ellipse, Arrow, Text, Pen, Mosaic, Select, Crop, Number, Line, Highlight, Erase }
 
 internal sealed class AnnotationCanvas : Control
 {
@@ -21,6 +21,7 @@ internal sealed class AnnotationCanvas : Control
     private readonly float strokeWidth;
     private readonly FontFamily textFamily = new("Malgun Gothic");
     private readonly List<PointF> stroke = [];
+    private readonly Dictionary<(Rectangle Area, Rectangle Crop), Color> surroundings = [];
     private AnnotationKind kind;
     private Annotation? draft;
     private Rectangle crop;
@@ -65,6 +66,17 @@ internal sealed class AnnotationCanvas : Control
     /// <summary>Text size for new text, relative to the size chosen for this image.</summary>
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal float TextScale { get; set; } = 1f;
+    /// <summary>Border opacity in percent for new rectangles and ellipses; 0 draws no border.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal int MarkBorder { get; set; } = 100;
+    /// <summary>Fill colour for new rectangles and ellipses; null leaves them unfilled.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal Color? MarkFill { get; set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal int MarkFillOpacity { get; set; } = MarkStyle.DefaultFillOpacity;
+    /// <summary>The colour the next erased area is filled with; null takes it from around the area.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal Color? EraseFill { get; set; }
     /// <summary>While true, dragging with the left button moves the view instead of drawing.</summary>
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool PanMode
@@ -81,11 +93,16 @@ internal sealed class AnnotationCanvas : Control
     }
 
     public AnnotationKind? SelectedKind => CanDelete ? marks[selection].Kind : null;
-    public Color? SelectedColor => CanDelete && marks[selection].Kind != AnnotationKind.Mosaic ? marks[selection].Color : null;
+    public Color? SelectedColor => CanDelete && UsesColor(marks[selection].Kind) ? marks[selection].Color : null;
     public int? SelectedNumberDiameter => CanDelete && marks[selection].Kind == AnnotationKind.Number ? marks[selection].Diameter : null;
     public int? SelectedMosaicCellSize => CanDelete && marks[selection].Kind == AnnotationKind.Mosaic ? marks[selection].CellSize : null;
     public float? SelectedWeight => CanDelete && UsesWeight(marks[selection].Kind) ? marks[selection].Weight : null;
     public float? SelectedTextScale => CanDelete && marks[selection].Kind == AnnotationKind.Text ? marks[selection].TextScale : null;
+    public int? SelectedBorder => CanDelete && UsesBorder(marks[selection].Kind) ? marks[selection].Border : null;
+    /// <summary>True when the selected mark can be filled. Only then does <see cref="SelectedFill"/> mean anything: null is "no fill".</summary>
+    public bool HasSelectedFill => CanDelete && UsesFill(marks[selection].Kind);
+    public Color? SelectedFill => HasSelectedFill ? marks[selection].Fill : null;
+    public int? SelectedFillOpacity => CanDelete && UsesBorder(marks[selection].Kind) ? marks[selection].FillOpacity : null;
     public bool CanUndo => undo.Count > 0;
     public bool CanRedo => redo.Count > 0;
     public int Revision => undo.TryPeek(out Edit latest) ? latest.Revision : 0;
@@ -103,7 +120,14 @@ internal sealed class AnnotationCanvas : Control
     public static bool UsesWeight(AnnotationKind kind) => kind is AnnotationKind.Rectangle or AnnotationKind.Ellipse
         or AnnotationKind.Arrow or AnnotationKind.Line or AnnotationKind.Pen or AnnotationKind.Highlight;
 
-    public static bool UsesColor(AnnotationKind kind) => kind is not (AnnotationKind.Select or AnnotationKind.Crop or AnnotationKind.Mosaic);
+    public static bool UsesColor(AnnotationKind kind) => kind is not (AnnotationKind.Select or AnnotationKind.Crop
+        or AnnotationKind.Mosaic or AnnotationKind.Erase);
+
+    /// <summary>Shapes with a border of their own, whose border and fill opacity can be chosen.</summary>
+    public static bool UsesBorder(AnnotationKind kind) => kind is AnnotationKind.Rectangle or AnnotationKind.Ellipse;
+
+    public static bool UsesFill(AnnotationKind kind) => kind is AnnotationKind.Rectangle or AnnotationKind.Ellipse
+        or AnnotationKind.Erase;
 
     public AnnotationCanvas(Bitmap source)
     {
@@ -170,6 +194,49 @@ internal sealed class AnnotationCanvas : Control
         }
         else
             TextScale = scale;
+    }
+
+    public void SetBorder(int border)
+    {
+        if (SelectedBorder is int current)
+        {
+            if (current != border)
+            {
+                Annotation mark = marks[selection];
+                var style = MarkStyle.BorderChanged(border, mark.Fill, mark.Color);
+                ChangeSelected(mark with { Border = style.Border, Fill = style.Fill });
+            }
+        }
+        else if (Kind != AnnotationKind.Select)
+            (MarkBorder, MarkFill) = MarkStyle.BorderChanged(border, MarkFill, MarkColor);
+    }
+
+    public void SetFill(Color? fill)
+    {
+        if (HasSelectedFill)
+        {
+            Annotation mark = marks[selection];
+            if (mark.Fill?.ToArgb() != fill?.ToArgb())
+            {
+                var style = MarkStyle.FillChanged(mark.Border, fill);
+                ChangeSelected(mark with { Border = style.Border, Fill = style.Fill });
+            }
+        }
+        else if (Kind == AnnotationKind.Erase)
+            EraseFill = fill;
+        else if (Kind != AnnotationKind.Select)
+            (MarkBorder, MarkFill) = MarkStyle.FillChanged(MarkBorder, fill);
+    }
+
+    public void SetFillOpacity(int opacity)
+    {
+        if (SelectedFillOpacity is int current)
+        {
+            if (current != opacity)
+                ChangeSelected(marks[selection] with { FillOpacity = opacity });
+        }
+        else if (Kind != AnnotationKind.Select)
+            MarkFillOpacity = opacity;
     }
 
     public void ResizeSelectedNumber(int diameter)
@@ -383,6 +450,10 @@ internal sealed class AnnotationCanvas : Control
         }
 
         draft = new Annotation(Kind, at, at, MarkColor, "", CellSize: MosaicCellSize, Weight: MarkWeight);
+        if (UsesBorder(Kind))
+            draft = draft.Value with { Border = MarkBorder, Fill = MarkFill, FillOpacity = MarkFillOpacity };
+        else if (Kind == AnnotationKind.Erase)
+            draft = draft.Value with { Fill = EraseFill };
         if (Kind is AnnotationKind.Pen or AnnotationKind.Highlight)
         {
             stroke.Clear();
@@ -503,7 +574,7 @@ internal sealed class AnnotationCanvas : Control
         }
         if (IsDrawable(mark))
         {
-            if (mark.Kind == AnnotationKind.Mosaic)
+            if (mark.Kind is AnnotationKind.Mosaic or AnnotationKind.Erase)
                 kind = AnnotationKind.Select;
             AddMark(mark);
             UpdateCursor(e.Location);
@@ -728,14 +799,21 @@ internal sealed class AnnotationCanvas : Control
     private void DrawMarks(Graphics target, bool includeDraft)
     {
         target.SmoothingMode = SmoothingMode.AntiAlias;
+        Annotation Shown(int i) =>
+            includeDraft && i == selection && transformPreview is Annotation previewMark ? previewMark : marks[i];
+        // A mosaic reads the original picture, so it needs every erased area, wherever that sits in the list.
+        List<Annotation> erased = Enumerable.Range(0, marks.Count).Select(Shown)
+            .Where(mark => mark.Kind == AnnotationKind.Erase).ToList();
+        if (includeDraft && draft is { Kind: AnnotationKind.Erase } pending && IsDrawable(pending))
+            erased.Add(pending);
         for (int i = 0; i < marks.Count; i++)
-            DrawMark(target, includeDraft && i == selection && transformPreview is Annotation previewMark ? previewMark : marks[i]);
+            DrawMark(target, Shown(i), erased);
         if (includeDraft && draft is Annotation preview)
         {
             if (preview.Kind is AnnotationKind.Pen or AnnotationKind.Highlight)
                 DrawStroke(target, preview with { Stroke = stroke.ToArray() });
             else if (preview.Kind != AnnotationKind.Crop && IsDrawable(preview))
-                DrawMark(target, preview);
+                DrawMark(target, preview, erased);
         }
     }
 
@@ -811,7 +889,7 @@ internal sealed class AnnotationCanvas : Control
     /// <summary>The thin outline drawn around a mark so it stays visible on any background.</summary>
     private static Color Halo(Color color) => color.GetBrightness() < .25f ? Color.FromArgb(236, 242, 249) : Appearance.Charcoal;
 
-    private void DrawMark(Graphics target, Annotation mark)
+    private void DrawMark(Graphics target, Annotation mark, List<Annotation> erased)
     {
         switch (mark.Kind)
         {
@@ -834,7 +912,10 @@ internal sealed class AnnotationCanvas : Control
                 DrawStroke(target, mark);
                 return;
             case AnnotationKind.Mosaic:
-                DrawMosaic(target, mark);
+                DrawMosaic(target, mark, erased);
+                return;
+            case AnnotationKind.Erase:
+                DrawErase(target, mark);
                 return;
             case AnnotationKind.Text:
             {
@@ -849,6 +930,7 @@ internal sealed class AnnotationCanvas : Control
         }
 
         float width = WidthOf(mark);
+        int border = 100;
         using var shape = new GraphicsPath();
         if (mark.Kind is AnnotationKind.Arrow or AnnotationKind.Line)
         {
@@ -869,28 +951,94 @@ internal sealed class AnnotationCanvas : Control
         else
         {
             var bounds = BoundsBetween(mark);
+            border = mark.Border;
+            if (mark.Fill is Color fill)
+            {
+                RectangleF area = MarkStyle.FillBounds(bounds, border, width);
+                using var brush = new SolidBrush(Color.FromArgb(MarkStyle.Alpha(mark.FillOpacity), fill));
+                if (mark.Kind == AnnotationKind.Rectangle)
+                    target.FillRectangle(brush, area);
+                else
+                    target.FillEllipse(brush, area);
+            }
             if (mark.Kind == AnnotationKind.Rectangle)
                 shape.AddRectangle(bounds);
             else
                 shape.AddEllipse(bounds);
         }
 
+        if (border <= 0)
+            return;
+        if (border < 100)
+        {
+            // No halo here: an opaque one would show through the translucent line.
+            using var faded = CreatePen(Color.FromArgb(MarkStyle.Alpha(border), mark.Color), width);
+            target.DrawPath(faded, shape);
+            return;
+        }
         using var shadow = CreatePen(Halo(mark.Color), width + 2);
         using var outline = CreatePen(mark.Color, width);
         target.DrawPath(shadow, shape);
         target.DrawPath(outline, shape);
     }
 
-    private void DrawMosaic(Graphics target, Annotation mark)
+    /// <summary>The whole image pixels an area mark touches; it has no size when the mark lies outside the image.</summary>
+    private Rectangle PixelBounds(Annotation mark)
     {
         RectangleF measured = BoundsBetween(mark);
-        var bounds = Rectangle.Intersect(new Rectangle(Point.Empty, source.Size),
+        return Rectangle.Intersect(new Rectangle(Point.Empty, source.Size),
             Rectangle.FromLTRB((int)MathF.Floor(measured.Left), (int)MathF.Floor(measured.Top),
                 (int)MathF.Floor(measured.Right) + 1, (int)MathF.Floor(measured.Bottom) + 1));
+    }
+
+    private void DrawErase(Graphics target, Annotation mark)
+    {
+        Rectangle bounds = PixelBounds(mark);
+        if (bounds.Width <= 0 || bounds.Height <= 0)
+            return;
+
+        using var brush = new SolidBrush(Color.FromArgb(255, mark.Fill ?? SurroundingColor(bounds)));
+        GraphicsState state = target.Save();
+        target.SmoothingMode = SmoothingMode.None;
+        target.PixelOffsetMode = PixelOffsetMode.Half;
+        target.FillRectangle(brush, bounds);
+        target.Restore(state);
+    }
+
+    private Color SurroundingColor(Rectangle area)
+    {
+        // Cropped-away pixels are no longer in the picture, so the colour comes from inside the crop only.
+        if (!surroundings.TryGetValue((area, crop), out Color color))
+        {
+            // Dragging an area asks for a new rectangle at every step, so the cache is kept small.
+            if (surroundings.Count >= 256)
+                surroundings.Clear();
+            surroundings[(area, crop)] = color = MarkStyle.Surrounding(source, area, crop);
+        }
+        return color;
+    }
+
+    private void DrawMosaic(Graphics target, Annotation mark, List<Annotation> erased)
+    {
+        Rectangle bounds = PixelBounds(mark);
         if (bounds.Width <= 0 || bounds.Height <= 0)
             return;
 
         int block = mark.CellSize;
+        // Where erased areas reach the mosaic, sample a copy with them filled, so nothing erased shows through.
+        // Shrinking the original reads up to a block past the area, so an erased neighbour that near reaches it too.
+        Rectangle reach = Rectangle.Inflate(bounds, block, block);
+        List<Annotation> covering = erased.FindAll(erase => Rectangle.Intersect(PixelBounds(erase), reach) is { Width: > 0, Height: > 0 });
+        using Bitmap? patched = covering.Count == 0 ? null : source.Clone(bounds, PixelFormat.Format24bppRgb);
+        if (patched is not null)
+        {
+            using var copy = Graphics.FromImage(patched);
+            copy.TranslateTransform(-bounds.X, -bounds.Y);
+            foreach (Annotation erase in covering)
+                DrawErase(copy, erase);
+        }
+        Rectangle sample = patched is null ? bounds : new Rectangle(Point.Empty, bounds.Size);
+
         using var tiles = new Bitmap((bounds.Width + block - 1) / block, (bounds.Height + block - 1) / block,
             PixelFormat.Format24bppRgb);
         var tileBounds = new Rectangle(Point.Empty, tiles.Size);
@@ -899,7 +1047,8 @@ internal sealed class AnnotationCanvas : Control
             sampler.InterpolationMode = InterpolationMode.HighQualityBilinear;
             using var attributes = new ImageAttributes();
             attributes.SetWrapMode(WrapMode.TileFlipXY);
-            sampler.DrawImage(source, tileBounds, bounds.X, bounds.Y, bounds.Width, bounds.Height, GraphicsUnit.Pixel, attributes);
+            sampler.DrawImage(patched ?? source, tileBounds, sample.X, sample.Y, sample.Width, sample.Height,
+                GraphicsUnit.Pixel, attributes);
         }
         GraphicsState state = target.Save();
         target.InterpolationMode = InterpolationMode.NearestNeighbor;
@@ -1045,7 +1194,7 @@ internal sealed class AnnotationCanvas : Control
             yield return (Grip.Start, mark.Start);
             yield return (Grip.End, mark.End);
         }
-        else if (mark.Kind is AnnotationKind.Rectangle or AnnotationKind.Ellipse or AnnotationKind.Mosaic)
+        else if (mark.Kind is AnnotationKind.Rectangle or AnnotationKind.Ellipse or AnnotationKind.Mosaic or AnnotationKind.Erase)
         {
             RectangleF bounds = BoundsBetween(mark);
             yield return (Grip.TopLeft, bounds.Location);
@@ -1071,7 +1220,8 @@ internal sealed class AnnotationCanvas : Control
     private static PointF Constrain(AnnotationKind kind, PointF anchor, PointF point)
     {
         float dx = point.X - anchor.X, dy = point.Y - anchor.Y;
-        if (kind is AnnotationKind.Rectangle or AnnotationKind.Ellipse or AnnotationKind.Mosaic or AnnotationKind.Crop)
+        if (kind is AnnotationKind.Rectangle or AnnotationKind.Ellipse or AnnotationKind.Mosaic or AnnotationKind.Erase
+            or AnnotationKind.Crop)
         {
             float size = Math.Max(Math.Abs(dx), Math.Abs(dy));
             return new PointF(anchor.X + (dx < 0 ? -size : size), anchor.Y + (dy < 0 ? -size : size));
@@ -1128,6 +1278,6 @@ internal sealed class AnnotationCanvas : Control
 
     private readonly record struct Annotation(AnnotationKind Kind, PointF Start, PointF End, Color Color, string Text,
         PointF[]? Stroke = null, int Diameter = DefaultNumberDiameter, int CellSize = DefaultMosaicCellSize,
-        float Weight = 1f, float TextScale = 1f);
+        float Weight = 1f, float TextScale = 1f, int Border = 100, Color? Fill = null, int FillOpacity = MarkStyle.DefaultFillOpacity);
     private readonly record struct Edit(int Index, Annotation? Before, Annotation? After, Rectangle BeforeCrop, Rectangle AfterCrop, int Revision = 0);
 }

@@ -23,6 +23,16 @@ jobs:
         run: |
           dotnet run --project tests/UpdateTests/UpdateTests.csproj -c Release
           if ($LASTEXITCODE) { throw 'Update tests failed' }
+      - name: Text tests
+        shell: pwsh
+        run: |
+          dotnet run --project tests/TextTests/TextTests.csproj -c Release
+          if ($LASTEXITCODE) { throw 'Text tests failed' }
+      - name: Edit tests
+        shell: pwsh
+        run: |
+          dotnet run --project tests/EditTests/EditTests.csproj -c Release
+          if ($LASTEXITCODE) { throw 'Edit tests failed' }
       - name: Build self-contained installer
         shell: pwsh
         run: |
@@ -80,4 +90,4 @@ jobs:
         run: |
           $flags = @()
           if ($env:PRERELEASE -eq '1') { $flags += '--prerelease' }
-          gh release create "v$env:VERSION" "dist/Chalkak-Setup-$env:VERSION.msi" "dist/Chalkak-Setup-$env:VERSION.msi.sha256" --target $env:GITHUB_SHA --title "찰칵 $env:VERSION" --notes "Windows 10·11 x64용 설치 파일입니다. MSI를 실행한 뒤 시작 메뉴에서 Chalkak을 여세요. .NET 런타임이 포함되어 있습니다." --generate-notes @flags
+          gh release create "v$env:VERSION" "dist/Chalkak-Setup-$env:VERSION.msi" "dist/Chalkak-Setup-$env:VERSION.msi.sha256" --target $env:GITHUB_SHA --title "찰칵 $env:VERSION" --notes "Windows 10·11 x64용 설치 파일입니다. MSI를 실행한 뒤 시작 메뉴에서 찰칵을 여세요. .NET 런타임이 포함되어 있습니다." --generate-notes @flags

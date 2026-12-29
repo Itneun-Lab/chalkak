@@ -21,6 +21,7 @@ internal sealed class GifPreview : Form
     private readonly Func<string, Task<bool>>? autoSave;
     private bool exporting;
     private bool saving;
+    private bool autoSaveTried;
     private bool allowClose;
     private bool syncing;
     private int appliedStart;
@@ -254,7 +255,9 @@ internal sealed class GifPreview : Form
         if (savedOptions.Contains(current))
             return;
 
-        bool automatic = autoSave is not null && savedOptions.Count == 0 && start.Value < end.Value;
+        // Only once: after a failed attempt closing asks, so that the preview can still be closed.
+        bool automatic = autoSave is not null && !autoSaveTried && savedOptions.Count == 0 && start.Value < end.Value;
+        autoSaveTried |= automatic;
         DialogResult choice = automatic ? DialogResult.Yes :
             CaptureWindows.ConfirmUnsaved(this, "현재 GIF 저장 옵션으로 저장되지 않은 작업이 있어요.");
         if (choice == DialogResult.No)

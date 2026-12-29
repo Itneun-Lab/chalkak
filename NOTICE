@@ -35,3 +35,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+The application (Chalkak.exe in the installer) also includes Microsoft.Windows.SDK.NET.dll and WinRT.Runtime.dll from the Microsoft.Windows.SDK.NET.Ref package (Windows SDK for .NET), used to call Windows APIs such as text recognition (OCR). These files are Copyright (c) Microsoft Corporation and are distributed under the Microsoft Software License Terms for the Windows SDK, not under Chalkak's MIT License.
+앱(설치 파일의 Chalkak.exe)에는 글자 인식(OCR) 등 Windows API를 쓰기 위한 Microsoft.Windows.SDK.NET.Ref 패키지(.NET용 Windows SDK)의 Microsoft.Windows.SDK.NET.dll과 WinRT.Runtime.dll도 들어 있습니다. 이 파일들의 저작권은 Microsoft Corporation에 있으며, 찰칵의 MIT 라이선스가 아닌 Microsoft의 Windows SDK 라이선스 조건에 따라 배포됩니다.
+License terms / 라이선스 조건: https://aka.ms/WinSDKLicenseURL
+Redistribution list / 재배포 목록: https://learn.microsoft.com/legal/windows-sdk/redist
+
+WinRT.Runtime.dll is built from C#/WinRT, whose source code is available under the MIT License (Copyright (c) Microsoft Corporation).
+WinRT.Runtime.dll은 MIT 라이선스(Copyright (c) Microsoft Corporation)로 공개된 C#/WinRT 소스로 만들어졌습니다.
+https://github.com/microsoft/CsWinRT

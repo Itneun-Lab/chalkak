@@ -33,6 +33,11 @@ jobs:
         run: |
           dotnet run --project tests/EditTests/EditTests.csproj -c Release
           if ($LASTEXITCODE) { throw 'Edit tests failed' }
+      - name: Capture tests
+        shell: pwsh
+        run: |
+          dotnet run --project tests/CaptureTests/CaptureTests.csproj -c Release
+          if ($LASTEXITCODE) { throw 'Capture tests failed' }
       - name: Build self-contained installer
         shell: pwsh
         run: |

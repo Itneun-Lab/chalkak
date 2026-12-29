@@ -1,11 +1,17 @@
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+
 namespace Chalkak;
 
 internal sealed class AnnotationEditor : Form
 {
-    private static readonly int[] NumberSizes = [12, 16, 20, 24, 28, 36, 48, 64];
-    private static readonly int[] MosaicSizes = [7, AnnotationCanvas.DefaultMosaicCellSize, 24, 40];
-    private static readonly float[] Weights = [.6f, 1f, 1.6f, 2.4f];
-    private static readonly float[] TextScales = [.75f, 1f, 1.5f, 2f];
+    // The choices offered in the sidebar; stored preferences are checked against the same lists.
+    internal static readonly int[] NumberSizes = [12, 16, 20, 24, 28, 36, 48, 64];
+    internal static readonly int[] MosaicSizes = [7, AnnotationCanvas.DefaultMosaicCellSize, 24, 40];
+    internal static readonly int[] BlurRadii = [4, AnnotationCanvas.DefaultBlurRadius, 14, 24];
+    internal static readonly float[] Weights = [.6f, 1f, 1.6f, 2.4f];
+    internal static readonly float[] TextScales = [.75f, 1f, 1.5f, 2f];
+    private static readonly int[] ExportPercents = [100, 75, 50, 25];
     private static readonly (string Name, Color Value)[] Palette =
     [
         ("코랄", Color.FromArgb(255, 99, 117)), ("주황", Color.FromArgb(255, 160, 72)), ("노랑", Color.FromArgb(255, 211, 84)),
@@ -30,6 +36,7 @@ internal sealed class AnnotationEditor : Form
             new(AnnotationKind.Text, "텍스트", EditorIcon.Text, Keys.T, "텍스트 (T)"),
             new(AnnotationKind.Number, "번호", EditorIcon.Number, Keys.N, "번호 (N)"),
             new(AnnotationKind.Mosaic, "모자이크", EditorIcon.Mosaic, Keys.M, "모자이크 (M)"),
+            new(AnnotationKind.Blur, "흐림", EditorIcon.Blur, Keys.B, "흐림 (B) · Shift: 정사각형"),
             new(AnnotationKind.Erase, "지우기", EditorIcon.Erase, Keys.X, "지우기 (X) · Shift: 정사각형")
         ]
     ];
@@ -40,15 +47,20 @@ internal sealed class AnnotationEditor : Form
     private readonly bool protectChanges;
     private readonly Appearance.StyledButton copyButton;
     private readonly Action<AnnotationKind> chooseTool;
+    private readonly Action<EditorPreferences>? savePreferences;
     private int exportedRevision;
     private bool copying;
+    // Each editor starts at full size; the choice is not remembered.
+    private int exportPercent = 100;
+    private int exportedPercent = 100;
 
     public AnnotationEditor(Bitmap image, Func<Bitmap, Task<bool>> copy, Func<Bitmap, bool> save, Action<Bitmap> pin,
-        int numberDiameter, Action<int> saveNumberDiameter, bool protectChanges)
+        bool protectChanges, EditorPreferences? preferences = null, Action<EditorPreferences>? savePreferences = null)
     {
         this.copy = copy;
         this.save = save;
         this.protectChanges = protectChanges;
+        this.savePreferences = savePreferences;
         SuspendLayout();
         Appearance.Style(this);
         Text = "찰칵 · 스크린샷 편집";
@@ -62,9 +74,11 @@ internal sealed class AnnotationEditor : Form
         canvas = new AnnotationCanvas(image)
         {
             Dock = DockStyle.Fill,
-            NumberDiameter = NumberSizes.Contains(numberDiameter) ? numberDiameter : AnnotationCanvas.DefaultNumberDiameter,
+            NumberDiameter = AnnotationCanvas.DefaultNumberDiameter,
             MarkColor = Palette[0].Value
         };
+        if (preferences is not null)
+            Apply(EditorPreferences.Normalize(preferences));
 
         var tips = new ToolTip();
         Disposed += (_, _) => tips.Dispose();
@@ -117,9 +131,11 @@ internal sealed class AnnotationEditor : Form
         var badgeSize = Appearance.Choice("번호 크기", 196);
         badgeSize.Items.AddRange(NumberSizes.Select(size => $"{size} px").ToArray());
         tips.SetToolTip(badgeSize, "번호 크기 (이미지 픽셀)");
-        var strength = Appearance.Choice("모자이크 강도", 196);
+        // Mosaic and blur share this list; its name and tooltip follow the kind in SyncOptions.
+        const string mosaicStrength = "모자이크 강도", mosaicTip = "강할수록 픽셀 블록이 커져요";
+        var strength = Appearance.Choice(mosaicStrength, 196);
         strength.Items.AddRange(["약함", "보통", "강함", "매우 강함"]);
-        tips.SetToolTip(strength, "강할수록 픽셀 블록이 커져요");
+        tips.SetToolTip(strength, mosaicTip);
         var borderOpacity = Appearance.Choice("테두리 투명도", 196);
         borderOpacity.Items.AddRange(MarkStyle.BorderLabels);
         var fillOpacity = Appearance.Choice("채우기 투명도", 196);
@@ -132,7 +148,7 @@ internal sealed class AnnotationEditor : Form
         var fillOpacityField = NewField("채우기 투명도", fillOpacity);
         var textField = NewField("글자 크기", textSize);
         var numberField = NewField("번호 크기", badgeSize);
-        var mosaicField = NewField("모자이크 강도", strength);
+        var strengthField = NewField(mosaicStrength, strength);
 
         var editText = Appearance.Button("텍스트 수정", ButtonTone.Secondary, EditorIcon.EditText);
         editText.Margin = new Padding(0, 0, 6, 0);
@@ -158,7 +174,7 @@ internal sealed class AnnotationEditor : Form
             Padding = new Padding(20, 20, 12, 16), BackColor = Appearance.Sidebar
         };
         var sidebarOrder = new List<Control> { overline, title, hint };
-        foreach (Field field in new[] { colorField, weightField, borderField, fillField, fillOpacityField, textField, numberField, mosaicField })
+        foreach (Field field in new[] { colorField, weightField, borderField, fillField, fillOpacityField, textField, numberField, strengthField })
             sidebarOrder.AddRange([field.Caption, field.Input]);
         sidebarOrder.AddRange([objectActions, keys]);
         properties.Controls.AddRange(sidebarOrder.ToArray());
@@ -201,7 +217,15 @@ internal sealed class AnnotationEditor : Form
             fillOpacityField.Visible = bordered && fill is not null;
             textField.Visible = kind == AnnotationKind.Text;
             numberField.Visible = kind == AnnotationKind.Number;
-            mosaicField.Visible = kind == AnnotationKind.Mosaic;
+            bool blurring = kind == AnnotationKind.Blur;
+            strengthField.Visible = blurring || kind == AnnotationKind.Mosaic;
+            string strengthName = blurring ? "흐림 강도" : mosaicStrength;
+            if (strength.AccessibleName != strengthName)
+            {
+                strength.AccessibleName = strengthName;
+                strengthField.Caption.Text = strengthName;
+                tips.SetToolTip(strength, blurring ? "강할수록 더 흐려져요" : mosaicTip);
+            }
             objectActions.Visible = selected is not null;
             editText.Visible = canvas.CanEditText;
             colors.Show(canvas.SelectedColor ?? canvas.MarkColor);
@@ -212,7 +236,8 @@ internal sealed class AnnotationEditor : Form
             weight.SelectedIndex = Array.IndexOf(Weights, canvas.SelectedWeight ?? canvas.MarkWeight);
             textSize.SelectedIndex = Array.IndexOf(TextScales, canvas.SelectedTextScale ?? canvas.TextScale);
             badgeSize.SelectedIndex = Array.IndexOf(NumberSizes, canvas.SelectedNumberDiameter ?? canvas.NumberDiameter);
-            strength.SelectedIndex = Array.IndexOf(MosaicSizes, canvas.SelectedMosaicCellSize ?? canvas.MosaicCellSize);
+            strength.SelectedIndex = blurring ? Array.IndexOf(BlurRadii, canvas.SelectedBlurRadius ?? canvas.BlurRadius)
+                : Array.IndexOf(MosaicSizes, canvas.SelectedMosaicCellSize ?? canvas.MosaicCellSize);
             syncing = false;
         }
         void UpdateToolbar()
@@ -285,21 +310,22 @@ internal sealed class AnnotationEditor : Form
             int diameter = NumberSizes[badgeSize.SelectedIndex];
             if (canvas.SelectedNumberDiameter is not null)
                 canvas.ResizeSelectedNumber(diameter);
-            else if (canvas.Kind == AnnotationKind.Number && canvas.NumberDiameter != diameter)
-            {
+            else if (canvas.Kind == AnnotationKind.Number)
                 canvas.NumberDiameter = diameter;
-                saveNumberDiameter(diameter);
-            }
         };
         strength.SelectedIndexChanged += (_, _) =>
         {
             if (syncing || strength.SelectedIndex < 0)
                 return;
-            int size = MosaicSizes[strength.SelectedIndex];
-            if (canvas.SelectedMosaicCellSize is not null)
-                canvas.SetSelectedMosaicCellSize(size);
+            int index = strength.SelectedIndex;
+            if (canvas.SelectedBlurRadius is not null)
+                canvas.SetSelectedBlurRadius(BlurRadii[index]);
+            else if (canvas.SelectedMosaicCellSize is not null)
+                canvas.SetSelectedMosaicCellSize(MosaicSizes[index]);
+            else if (canvas.Kind == AnnotationKind.Blur)
+                canvas.BlurRadius = BlurRadii[index];
             else if (canvas.Kind == AnnotationKind.Mosaic)
-                canvas.MosaicCellSize = size;
+                canvas.MosaicCellSize = MosaicSizes[index];
         };
         editText.Click += (_, _) => canvas.EditText();
         delete.Click += (_, _) => canvas.DeleteSelected();
@@ -309,10 +335,7 @@ internal sealed class AnnotationEditor : Form
             button.Click += (_, _) => chooseTool(kind);
         canvas.MarksChanged += (_, _) => UpdateToolbar();
 
-        // Bottom bar: image size and zoom on the left, results on the right.
-        var size = Ui.Text($"{image.Width} × {image.Height}", Appearance.UiFont(9f), Appearance.Muted, new Padding(4, 0, 2, 0));
-        size.Anchor = AnchorStyles.Left;
-        tips.SetToolTip(size, "결과 이미지 크기 (픽셀)");
+        // Bottom bar: export size and zoom on the left, results on the right.
         var zoomOut = Icon("축소", EditorIcon.Minus, "축소 (Ctrl+-)");
         var zoomLevel = (Appearance.StyledButton)Appearance.Button("100%", ButtonTone.Ghost);
         zoomLevel.AccessibleName = "확대 비율";
@@ -335,10 +358,39 @@ internal sealed class AnnotationEditor : Form
             Appearance.StyleButton(fit, canvas.Fitting);
         }
         canvas.ViewChanged += (_, _) => UpdateZoom();
-        canvas.MarksChanged += (_, _) => size.Text = $"{canvas.ResultSize.Width} × {canvas.ResultSize.Height}";
+        // This list also shows the size of the result, so the bar needs no separate size label and fits the smallest window.
+        var exportSize = Appearance.Choice("내보낼 크기", 164);
+        exportSize.Anchor = AnchorStyles.Left;
+        exportSize.Margin = new Padding(4, 0, 0, 0);
+        tips.SetToolTip(exportSize, "결과 이미지 크기 (픽셀) · 복사·저장·고정에 적용해요");
+        Size offered = default;
+        void ShowExportSizes()
+        {
+            if (offered == canvas.ResultSize)
+                return;
+            offered = canvas.ResultSize;
+            syncing = true;
+            exportSize.Items.Clear();
+            foreach (int percent in ExportPercents)
+            {
+                Size scaled = ExportSize(offered, percent);
+                exportSize.Items.Add($"{percent}% · {scaled.Width} × {scaled.Height}");
+            }
+            exportSize.SelectedIndex = Array.IndexOf(ExportPercents, exportPercent);
+            syncing = false;
+        }
+        exportSize.SelectedIndexChanged += (_, _) =>
+        {
+            if (syncing || exportSize.SelectedIndex < 0)
+                return;
+            exportPercent = ExportPercents[exportSize.SelectedIndex];
+            ShowCopied(false);
+        };
+        ShowExportSizes();
+        canvas.MarksChanged += (_, _) => ShowExportSizes();
         var viewRow = Row(DockStyle.Fill);
         viewRow.AutoSize = false;
-        viewRow.Controls.AddRange([size, Divider(), zoomOut, zoomLevel, zoomIn, fit]);
+        viewRow.Controls.AddRange([exportSize, Divider(), zoomOut, zoomLevel, zoomIn, fit]);
 
         var pinButton = Appearance.Button("고정", ButtonTone.Secondary, EditorIcon.Pin);
         tips.SetToolTip(pinButton, "화면 위에 고정");
@@ -374,7 +426,80 @@ internal sealed class AnnotationEditor : Form
         ResumeLayout(performLayout: true);
     }
 
-    public Bitmap Render() => canvas.Render();
+    private void Apply(EditorPreferences chosen)
+    {
+        canvas.MarkColor = chosen.MarkColor is int color ? Color.FromArgb(color) : Palette[0].Value;
+        canvas.MarkFill = chosen.FillColor is int fill ? Color.FromArgb(fill) : null;
+        canvas.MarkFillOpacity = chosen.FillOpacity;
+        canvas.MarkBorder = chosen.BorderOpacity;
+        canvas.MarkWeight = chosen.Weight;
+        canvas.TextScale = chosen.TextScale;
+        canvas.NumberDiameter = chosen.NumberDiameter;
+        canvas.MosaicCellSize = chosen.MosaicCellSize;
+        canvas.BlurRadius = chosen.BlurRadius;
+    }
+
+    /// <summary>The choices for new marks. What was changed on single marks is not part of them, and neither is the tool.</summary>
+    private EditorPreferences CurrentPreferences() => new()
+    {
+        MarkColor = canvas.MarkColor.ToArgb(),
+        FillColor = canvas.MarkFill?.ToArgb(),
+        FillOpacity = canvas.MarkFillOpacity,
+        BorderOpacity = canvas.MarkBorder,
+        Weight = canvas.MarkWeight,
+        TextScale = canvas.TextScale,
+        NumberDiameter = canvas.NumberDiameter,
+        MosaicCellSize = canvas.MosaicCellSize,
+        BlurRadius = canvas.BlurRadius
+    };
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        base.OnFormClosed(e);
+        savePreferences?.Invoke(CurrentPreferences());
+    }
+
+    /// <summary>The edited picture at the chosen export size.</summary>
+    public Bitmap Render()
+    {
+        Bitmap full = canvas.Render();
+        if (exportPercent == 100)
+            return full;
+        using (full)
+            return Resized(full, ExportSize(full.Size, exportPercent));
+    }
+
+    /// <summary>The size a picture is handed out at for an export percentage; no side goes below 1 px.</summary>
+    internal static Size ExportSize(Size size, int percent)
+    {
+        int Scaled(int side) => Math.Max(1, (int)Math.Round(side * percent / 100.0, MidpointRounding.AwayFromZero));
+        return new Size(Scaled(size.Width), Scaled(size.Height));
+    }
+
+    /// <summary>True when the picture as it would be handed out now has not been copied or saved.</summary>
+    internal bool HasUnsavedChanges => canvas.Revision != exportedRevision || exportPercent != exportedPercent;
+
+    private static Bitmap Resized(Bitmap picture, Size size)
+    {
+        var resized = new Bitmap(size.Width, size.Height, PixelFormat.Format24bppRgb);
+        try
+        {
+            resized.SetResolution(picture.HorizontalResolution, picture.VerticalResolution);
+            using var target = Graphics.FromImage(resized);
+            target.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            target.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            // Samples past an edge mirror the picture, so the outermost pixels keep their colour.
+            using var attributes = new ImageAttributes();
+            attributes.SetWrapMode(WrapMode.TileFlipXY);
+            target.DrawImage(picture, new Rectangle(Point.Empty, size), 0, 0, picture.Width, picture.Height, GraphicsUnit.Pixel, attributes);
+            return resized;
+        }
+        catch
+        {
+            resized.Dispose();
+            throw;
+        }
+    }
 
     protected override void OnLoad(EventArgs e)
     {
@@ -402,14 +527,14 @@ internal sealed class AnnotationEditor : Form
             return;
         copying = true;
         copyButton.Enabled = false;
-        int revision = canvas.Revision;
+        int revision = canvas.Revision, percent = exportPercent;
         try
         {
             using var result = Render();
             if (await copy(result))
             {
-                exportedRevision = revision;
-                if (canvas.Revision == revision)
+                (exportedRevision, exportedPercent) = (revision, percent);
+                if (canvas.Revision == revision && exportPercent == percent)
                     ShowCopied(true);
             }
         }
@@ -426,7 +551,7 @@ internal sealed class AnnotationEditor : Form
         using var result = Render();
         if (!save(result))
             return false;
-        exportedRevision = canvas.Revision;
+        (exportedRevision, exportedPercent) = (canvas.Revision, exportPercent);
         return true;
     }
 
@@ -440,7 +565,7 @@ internal sealed class AnnotationEditor : Form
             e.Cancel = true;
             return;
         }
-        if (!protectChanges || canvas.Revision == exportedRevision)
+        if (!protectChanges || !HasUnsavedChanges)
             return;
         e.Cancel = CaptureWindows.ConfirmUnsaved(this, "아직 복사하거나 저장하지 않은 편집 내용이 있어요.") switch
         {
@@ -663,6 +788,7 @@ internal sealed class AnnotationEditor : Form
         AnnotationKind.Text => "텍스트",
         AnnotationKind.Number => "번호",
         AnnotationKind.Mosaic => "모자이크",
+        AnnotationKind.Blur => "흐림",
         AnnotationKind.Erase => "지우기",
         AnnotationKind.Crop => "자르기",
         _ => "선택"
@@ -672,7 +798,7 @@ internal sealed class AnnotationEditor : Form
     {
         AnnotationKind.Text => "끌어서 옮기고, 더블클릭하면 내용을 고칠 수 있어요.",
         AnnotationKind.Arrow or AnnotationKind.Line => "끝점을 끌어 방향과 길이를 바꿔요. 화살표 키로 1px씩 옮겨요.",
-        AnnotationKind.Rectangle or AnnotationKind.Ellipse or AnnotationKind.Mosaic or AnnotationKind.Erase =>
+        AnnotationKind.Rectangle or AnnotationKind.Ellipse or AnnotationKind.Mosaic or AnnotationKind.Erase or AnnotationKind.Blur =>
             "모서리를 끌어 크기를 바꾸고, 안쪽을 끌어 옮겨요.",
         not null => "끌어서 옮기거나 화살표 키로 1px씩 옮겨요.",
         null => tool switch
@@ -686,6 +812,7 @@ internal sealed class AnnotationEditor : Form
             AnnotationKind.Text => "글자를 넣을 곳을 클릭하세요. 기존 텍스트를 클릭하면 고칠 수 있어요.",
             AnnotationKind.Number => "클릭할 때마다 1, 2, 3… 순서대로 번호를 붙여요.",
             AnnotationKind.Mosaic => "가릴 영역을 드래그하세요. 그린 뒤 강도를 바꿀 수 있어요.",
+            AnnotationKind.Blur => "흐리게 할 영역을 드래그하세요. 그린 뒤 강도를 바꿀 수 있어요.",
             AnnotationKind.Erase => "지울 영역을 드래그하세요. 기본은 주변 색으로 채워요.",
             _ => ""
         }

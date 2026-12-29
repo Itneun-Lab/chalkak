@@ -58,7 +58,7 @@ internal static class UpdateInstaller
     /// It installs nothing while the old process is still alive or when the installer no longer has the verified hash.
     /// </summary>
     public static string Script(int processId, UpdatePackage package, string resultPath, string log, string? relaunch, bool tray,
-        string? installerProgram = null, int waitSeconds = 60, ProgressWindow window = ProgressWindow.Show)
+        string? installerProgram = null, int waitSeconds = 60, ProgressWindow window = ProgressWindow.Show, Point? anchor = null)
     {
         string msiexec = Literal(installerProgram ?? Path.Combine(Environment.SystemDirectory, "msiexec.exe"));
         string errorPath = Literal(ErrorPath(resultPath));
@@ -84,7 +84,8 @@ internal static class UpdateInstaller
             {
                 string text = string.Join(", ", new[] { "찰칵 업데이트", $"{version} 설치를 준비해요", $"{version} 설치 중",
                     $"{version} 설치를 마쳤어요", "업데이트를 설치하지 못했어요", "초", "분" }.Select(Literal));
-                lines.Add($"  $panel = [ChalkakUpdateWindow]::Start([string[]]@({text}), ${(relaunch is null ? "true" : "false")})");
+                string at = anchor is { } point ? FormattableString.Invariant($"[int[]]@({point.X}, {point.Y})") : "$null";
+                lines.Add($"  $panel = [ChalkakUpdateWindow]::Start([string[]]@({text}), ${(relaunch is null ? "true" : "false")}, {at})");
             }
             lines.Add($"}} catch {{ try {{ Add-Content -LiteralPath {errorPath} -Encoding UTF8 -Value ('progress window: ' + ($_ | Out-String)) }} catch {{ }} }}");
             if (window == ProgressWindow.Show)
@@ -150,7 +151,7 @@ internal static class UpdateInstaller
             /// there (an exception escaping it would end the whole helper before it installs) and thrown here for the script
             /// to log; a panel that is not up within 15 seconds is given up and closed if it appears later.
             /// </summary>
-            public static ChalkakUpdateWindow Start(string[] text, bool lingers)
+            public static ChalkakUpdateWindow Start(string[] text, bool lingers, int[] anchor)
             {
                 try { perMonitor = SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch (Exception) { }
                 if (!perMonitor)
@@ -166,7 +167,7 @@ internal static class UpdateInstaller
                     {
                         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException, true);
                         Application.EnableVisualStyles();
-                        ChalkakUpdateWindow created = new ChalkakUpdateWindow(text, lingers);
+                        ChalkakUpdateWindow created = new ChalkakUpdateWindow(text, lingers, anchor);
                         created.Shown += delegate
                         {
                             lock (gate)
@@ -201,19 +202,20 @@ internal static class UpdateInstaller
                 }
             }
 
-            ChalkakUpdateWindow(string[] text, bool lingers)
+            ChalkakUpdateWindow(string[] text, bool lingers, int[] anchor)
             {
                 this.text = text;
                 this.lingers = lingers;
                 // Per-monitor where Windows allows it, so the panel is as sharp and as large as Chalkak's on that monitor.
-                Point cursor = Cursor.Position;
+                // The monitor Chalkak's own panel was on; the pointer's when there was none (an install on quit).
+                Point target = anchor != null ? new Point(anchor[0], anchor[1]) : Cursor.Position;
                 uint dpi = 0;
                 if (perMonitor)
                 {
                     try
                     {
                         uint x, y;
-                        if (GetDpiForMonitor(MonitorFromPoint(cursor, 2), 0, out x, out y) == 0)
+                        if (GetDpiForMonitor(MonitorFromPoint(target, 2), 0, out x, out y) == 0)
                             dpi = x;
                     }
                     catch (Exception) { }
@@ -230,7 +232,7 @@ internal static class UpdateInstaller
                 Opacity = {{UpdatePanel.Opacity.ToString(System.Globalization.CultureInfo.InvariantCulture)}};
                 DoubleBuffered = true;
                 Size = new Size(Px({{UpdatePanel.Width}}), Px({{UpdatePanel.Height}}));
-                Rectangle work = Screen.FromPoint(cursor).WorkingArea;
+                Rectangle work = Screen.FromPoint(target).WorkingArea;
                 Location = new Point(work.Right - Width - Px({{UpdatePanel.Margin}}), work.Bottom - Height - Px({{UpdatePanel.Margin}}));
                 clock.Interval = 50;
                 clock.Tick += delegate { Tick(); };
@@ -343,6 +345,51 @@ internal static class UpdateInstaller
         }
         """;
 
+    /// <summary>
+    /// Whether the update to <paramref name="target"/> took, judged by the version now running. A release candidate has the
+    /// number of the release it leads to, so a pre-release still on that number is judged by the installer's exit code.
+    /// 3010 is left out there: the old build still running means the files wait for Windows to restart.
+    /// </summary>
+    public static bool Succeeded(int code, Version target, string currentText)
+    {
+        Version current = UpdateChecker.ParseVersion(currentText) ?? new Version(0, 0, 0);
+        if (current == target && UpdateChecker.IsPrerelease(currentText))
+            return code is 0 or 1641;
+        return current >= target;
+    }
+
+    /// <summary>
+    /// Drops indentation, blank lines and comment lines, which keeps the command line well under Windows' 32,767 characters.
+    /// Nothing else changes: a script that unpacks itself and runs the result is what antivirus software looks for. The
+    /// here-string holds C#, where comments start with // and a leading # is code; its closing mark stays in column 1.
+    /// </summary>
+    public static string Compact(string script)
+    {
+        var lines = new List<string>();
+        string? closer = null; // The closing mark of the here-string being read.
+        foreach (string line in script.Split('\n').Select(raw => raw.TrimEnd('\r')))
+        {
+            string code = line.Trim();
+            if (closer is not null && line.StartsWith(closer, StringComparison.Ordinal))
+                closer = null;
+            else if (code.Length == 0 || code.StartsWith(closer is null ? "#" : "//", StringComparison.Ordinal))
+                continue;
+            else if (closer is not null && code.StartsWith(closer, StringComparison.Ordinal))
+            {
+                // Indented, so not the end of the here-string; it must not become one.
+                lines.Add(line);
+                continue;
+            }
+            else if (closer is null && (code.EndsWith(" @'", StringComparison.Ordinal) || code.EndsWith(" @\"", StringComparison.Ordinal)))
+                closer = code[^1] + "@";
+            lines.Add(code);
+        }
+        return string.Join("\n", lines);
+    }
+
+    public static string HelperScript(UpdatePackage package, bool relaunch, bool tray) =>
+        Script(Environment.ProcessId, package, ResultPath, LogPath, relaunch ? InstalledPath : null, tray, anchor: UpdatePanel.Anchor);
+
     /// <summary>Where the helper writes the error that stopped it, next to the result file.</summary>
     public static string ErrorPath(string resultPath) => Path.Combine(Path.GetDirectoryName(resultPath)!, "helper-error.txt");
 
@@ -357,7 +404,7 @@ internal static class UpdateInstaller
             CreateNoWindow = true,
             WindowStyle = ProcessWindowStyle.Hidden
         };
-        foreach (string argument in new[] { "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", Encode(script) })
+        foreach (string argument in new[] { "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", Encode(Compact(script)) })
             info.ArgumentList.Add(argument);
         // Started from PowerShell 7, Chalkak inherits its module path, and Windows PowerShell would then miss Get-FileHash. Without it, 5.1 uses its own.
         info.Environment.Remove("PSModulePath");
@@ -370,7 +417,7 @@ internal static class UpdateInstaller
     /// </summary>
     public static bool TryStart(UpdatePackage package, bool relaunch, bool tray)
     {
-        string script = Script(Environment.ProcessId, package, ResultPath, LogPath, relaunch ? InstalledPath : null, tray);
+        string script = HelperScript(package, relaunch, tray);
         try
         {
             using Process? helper = Process.Start(StartInfo(script));

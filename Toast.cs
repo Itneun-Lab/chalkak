@@ -16,6 +16,9 @@ internal sealed class Toast : Form
     private const int WsExToolWindow = 0x00000080;
     private const int WsExTopMost = 0x00000008;
     private static Toast? current;
+    // Background notices waiting for their turn; the timer runs only while some do.
+    private static readonly ToastQueue<Func<Toast>> waiting = new();
+    private static System.Windows.Forms.Timer? turn;
 
     private readonly System.Windows.Forms.Timer clock = new() { Interval = 50 };
     private bool framed;
@@ -118,6 +121,40 @@ internal sealed class Toast : Form
     public static void ShowCapture(string message, Bitmap image, string detail, IReadOnlyList<ToastAction> actions) =>
         Present(new Toast(message, detail, ToastKind.Success, image, actions));
 
+    /// <summary>Whether background notices have to wait even with nothing on screen, such as while a capture is being made.</summary>
+    public static Func<bool>? HoldBackground { get; set; }
+
+    /// <summary>
+    /// For news the person did not ask for. It never replaces the notification on screen: it waits until that has gone and
+    /// Chalkak is free. The other methods show at once, over whatever is there, and leave the waiting ones alone.
+    /// </summary>
+    public static void ShowBackground(string message, ToastKind kind = ToastKind.Info, string? detail = null, IReadOnlyList<ToastAction>? actions = null)
+    {
+        waiting.Add(message, () => new Toast(message, detail, kind, null, actions ?? []));
+        ShowWaiting();
+    }
+
+    /// <summary>
+    /// Shows the next waiting notice when nothing is in the way. It is polled rather than run from FormClosed: a closing
+    /// toast is often being replaced, or its button is about to start a capture that would close the next one unseen.
+    /// </summary>
+    private static void ShowWaiting()
+    {
+        if (waiting.Take(IsShowing || HoldBackground?.Invoke() == true) is { } next)
+            Present(next());
+        if (waiting.IsEmpty)
+        {
+            turn?.Stop();
+            return;
+        }
+        if (turn is null)
+        {
+            turn = new System.Windows.Forms.Timer { Interval = 400 };
+            turn.Tick += (_, _) => ShowWaiting();
+        }
+        turn.Start();
+    }
+
     /// <summary>Whether a notification is on screen; its buttons may still be about to act on a capture.</summary>
     public static bool IsShowing => current is { IsDisposed: false, Visible: true };
 
@@ -143,7 +180,8 @@ internal sealed class Toast : Form
             toast.Dispose();
         };
         Rectangle work = Screen.FromPoint(Cursor.Position).WorkingArea;
-        toast.Location = new Point(work.Right - 1, work.Bottom - 1);
+        // Created (still transparent) well inside the target monitor, so that it takes that monitor's scale.
+        toast.Location = ToastPlacement.BeforeShow(work);
         toast.Show();
         // The window is scaled for the monitor's DPI while it is shown, so it is placed afterwards.
         int margin = toast.LogicalToDeviceUnits(16);

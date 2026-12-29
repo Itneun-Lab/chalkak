@@ -10,7 +10,8 @@ internal enum CaptureMode { Region, Gif, FullScreen, Scroll, Repeat, Text }
 internal sealed class ChalkakContext : ApplicationContext
 {
     private const string AppName = "찰칵 (chalkak)";
-    private const string ImageFilter = "PNG 이미지 (*.png)|*.png|JPEG 이미지 (*.jpg)|*.jpg;*.jpeg";
+    private const string PngFilter = "PNG 이미지 (*.png)|*.png";
+    private const string JpegFilter = "JPEG 이미지 (*.jpg)|*.jpg;*.jpeg";
     private readonly CapturePreferences settings = CapturePreferences.Load();
     private readonly GlobalShortcuts shortcuts = new();
     private readonly ContextMenuStrip menu = Appearance.PopupMenu();
@@ -138,9 +139,11 @@ internal sealed class ChalkakContext : ApplicationContext
                 await CaptureAsync(CaptureMode.Repeat);
         };
 
+        // News the person did not ask for waits for the notification on screen, and for a capture to be over.
+        Toast.HoldBackground = () => busy || exiting;
         if (registered.Contains(false))
             Notify("단축키 일부를 등록하지 못했어요", ToastKind.Error,
-                "다른 앱이 같은 조합을 쓰고 있어요. 찰칵 열기 > 단축키에서 바꾸거나 알림 영역 메뉴로 캡처할 수 있어요.");
+                "다른 앱이 같은 조합을 쓰고 있어요. 찰칵 열기 > 단축키에서 바꾸거나 알림 영역 메뉴로 캡처할 수 있어요.", background: true);
 
         UpdateChecker.CleanUp(UpdateChecker.Folder, UpdateChecker.CurrentVersion);
         ReportUpdateResult();
@@ -156,10 +159,10 @@ internal sealed class ChalkakContext : ApplicationContext
     {
         if (UpdateInstaller.TakeResult(UpdateInstaller.ResultPath) is not (int code, Version target))
             return;
-        if (UpdateChecker.CurrentVersion >= target)
+        if (UpdateInstaller.Succeeded(code, target, UpdateChecker.CurrentText))
         {
             settings.FailedUpdate = null;
-            Notify("찰칵을 업데이트했어요", ToastKind.Success, $"지금 버전: {UpdateChecker.CurrentVersion}");
+            Notify("찰칵을 업데이트했어요", ToastKind.Success, $"지금 버전: {UpdateChecker.CurrentVersion}", background: true);
         }
         else
         {
@@ -172,7 +175,7 @@ internal sealed class ChalkakContext : ApplicationContext
                     UpdateInstaller.ChangedInstaller => "받아 둔 설치 파일이 확인한 것과 달라 설치하지 않았어요.",
                     1618 => "다른 프로그램을 설치하는 중이었어요. 잠시 뒤 메인 창에서 다시 시도해 주세요.",
                     _ => $"설치 프로그램이 코드 {code}로 끝났어요. 기록: {UpdateInstaller.LogPath}"
-                });
+                }, background: true);
         }
         try { settings.Save(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
@@ -238,12 +241,12 @@ internal sealed class ChalkakContext : ApplicationContext
             return "최신 버전을 쓰고 있어요.";
         if (AutoInstalls)
             _ = DownloadUpdateAsync();
-        else if (!manual && settings.UpdateMode != UpdateMode.Off && announcedUpdate != found.Tag && !busy)
+        else if (!manual && settings.UpdateMode != UpdateMode.Off && announcedUpdate != found.Tag)
         {
             announcedUpdate = found.Tag;
             Notify("찰칵 새 버전이 나왔어요", ToastKind.Info,
                 installedCopy ? $"{found.Version} · 지금 업데이트하거나 나중에 메인 창에서 할 수 있어요." : $"{found.Version} · 릴리스 페이지에서 새 설치 파일을 받을 수 있어요.",
-                [new ToastAction(installedCopy ? "업데이트" : "릴리스 보기", installedCopy ? EditorIcon.Check : EditorIcon.OpenExternal, InstallUpdate)]);
+                [new ToastAction(installedCopy ? "업데이트" : "릴리스 보기", installedCopy ? EditorIcon.Check : EditorIcon.OpenExternal, InstallUpdate)], background: true);
         }
         return $"새 버전이 있어요 ({found.Version}).";
     }
@@ -653,7 +656,9 @@ internal sealed class ChalkakContext : ApplicationContext
                 using (screenshot)
                 {
                     if (action == CaptureAction.Copy)
-                        copied = await CopyCaptureAsync(screenshot, area, offerActions: true);
+                        copied = settings.AutoSaveRegion
+                            ? await CopyAndSaveAsync(screenshot, area)
+                            : await CopyCaptureAsync(screenshot, area, offerActions: true);
                     else
                         await FinishScreenshotAsync(screenshot, area, action, note);
                     if (mode != CaptureMode.FullScreen)
@@ -752,11 +757,13 @@ internal sealed class ChalkakContext : ApplicationContext
         if (action == CaptureAction.Edit || settings.ShowScreenshotResult)
         {
             using var editor = new AnnotationEditor(screenshot, image => CopyCaptureAsync(image, null, offerActions: false), SaveImage,
-                image => ShowPin(image, area), settings.AnnotationNumberDiameter, diameter =>
+                image => ShowPin(image, area), protectChanges: action == CaptureAction.Edit || (!settings.CopyScreenshot && !settings.AutoSave),
+                preferences: settings.Editor, savePreferences: chosen =>
                 {
-                    settings.AnnotationNumberDiameter = diameter;
+                    settings.Editor = chosen;
+                    settings.AnnotationNumberDiameter = chosen.NumberDiameter;
                     SavePreferences();
-                }, protectChanges: action == CaptureAction.Edit || (!settings.CopyScreenshot && !settings.AutoSave));
+                });
             editor.ShowDialog(home is { Visible: true } ? home : null);
             if (action == CaptureAction.Edit)
                 return;
@@ -777,23 +784,52 @@ internal sealed class ChalkakContext : ApplicationContext
         }
 
         bool copied = settings.CopyScreenshot && await TryCopyAsync(screenshot);
-        string? saved = settings.AutoSave ? await TryAutoSaveAsync("png", path => screenshot.Save(path, ImageFormat.Png)) : null;
-        string? message = (copied, saved) switch
-        {
-            (true, not null) => "복사하고 저장했어요",
-            (true, null) => "클립보드에 복사했어요",
-            (false, not null) => "자동 저장했어요",
-            _ => null
-        };
-        if (message is not null)
-        {
-            string? detail = saved is null ? null : Path.GetFileName(saved);
-            if (note is not null)
-                detail = $"{note} · {detail ?? $"{screenshot.Width} × {screenshot.Height} px"}";
-            AnnounceCapture(message, screenshot, area, detail, offerActions, saved);
-        }
+        string? saved = settings.AutoSave ? await TryAutoSaveImageAsync(screenshot) : null;
+        if (CaptureMessage(copied, saved is not null) is { } message)
+            AnnounceCapture(message, screenshot, area,
+                CaptureDetail(note, settings.CopyScreenshot && !copied, settings.AutoSave && saved is null, saved, screenshot.Size), offerActions, saved);
         if (saved is null && copied && settings.RememberSessionResults)
             await RememberSessionAsync(screenshot);
+    }
+
+    internal static string? CaptureMessage(bool copied, bool saved) => (copied, saved) switch
+    {
+        (true, true) => "복사하고 저장했어요",
+        (true, false) => "클립보드에 복사했어요",
+        (false, true) => "자동 저장했어요",
+        _ => null
+    };
+
+    /// <summary>
+    /// The line under a capture notice. The notice replaces the one about whichever half failed at once, so it says so itself.
+    /// </summary>
+    internal static string CaptureDetail(string? note, bool copyFailed, bool saveFailed, string? saved, Size size)
+    {
+        string? missed = copyFailed ? "클립보드에는 복사하지 못했어요" : saveFailed ? "저장 폴더에는 저장하지 못했어요" : null;
+        string? name = saved is null ? null : Path.GetFileName(saved);
+        string detail = (missed, name) switch
+        {
+            (null, null) => $"{size.Width} × {size.Height} px",
+            (null, _) => name,
+            (_, null) => missed,
+            _ => $"{missed} · {name}"
+        };
+        return note is null ? detail : $"{note} · {detail}";
+    }
+
+    /// <summary>
+    /// The capture screen's copy when it also saves into the save folder. Returns whether the clipboard got the image.
+    /// A saved capture is in the recent results as its file, so only one that was not saved joins this run's results.
+    /// </summary>
+    private async Task<bool> CopyAndSaveAsync(Bitmap screenshot, Rectangle area)
+    {
+        bool copied = await TryCopyAsync(screenshot);
+        string? saved = await TryAutoSaveImageAsync(screenshot);
+        if (CaptureMessage(copied, saved is not null) is { } message)
+            AnnounceCapture(message, screenshot, area, CaptureDetail(null, !copied, saved is null, saved, screenshot.Size), offerActions: true, saved);
+        if (saved is null && copied && settings.RememberSessionResults)
+            await RememberSessionAsync(screenshot);
+        return copied;
     }
 
     private async Task<bool> CopyCaptureAsync(Bitmap image, Rectangle? area, bool offerActions)
@@ -1171,11 +1207,12 @@ internal sealed class ChalkakContext : ApplicationContext
 
     private bool SaveImage(Bitmap image)
     {
-        string? destination = ChooseDestination("찰칵 · PNG 저장", ImageFilter, "png");
+        var (filter, extension) = ImageSaveType(settings.SaveFormat);
+        string? destination = ChooseDestination("찰칵 · PNG 저장", filter, extension);
         if (destination is null)
             return false;
         bool jpeg = Path.GetExtension(destination).ToLowerInvariant() is ".jpg" or ".jpeg";
-        return Store(destination, path => WriteImage(image, path, jpeg), jpeg ? "JPEG로 저장했어요" : "PNG로 저장했어요");
+        return Store(destination, path => WriteImage(image, path, jpeg, settings.JpegQuality), jpeg ? "JPEG로 저장했어요" : "PNG로 저장했어요");
     }
 
     private bool SaveGif(string source)
@@ -1186,19 +1223,26 @@ internal sealed class ChalkakContext : ApplicationContext
 
     private string? ChooseDestination(string title, string filter, string extension)
     {
-        using var dialog = new SaveFileDialog
-        {
-            Title = title, Filter = filter, DefaultExt = extension, AddExtension = true,
-            FileName = FileName(extension), InitialDirectory = settings.SaveFolder
-        };
+        using var dialog = SaveDialog(title, filter, extension, settings.SaveFolder, settings.FileNameStyle, DateTime.Now);
         return dialog.ShowDialog(Form.ActiveForm) == DialogResult.OK ? dialog.FileName : null;
     }
+
+    /// <summary>The save window's image types with the chosen format first, so that the window opens on it.</summary>
+    internal static (string Filter, string Extension) ImageSaveType(SaveFormat format) => format == SaveFormat.Jpeg
+        ? ($"{JpegFilter}|{PngFilter}", "jpg")
+        : ($"{PngFilter}|{JpegFilter}", "png");
+
+    internal static SaveFileDialog SaveDialog(string title, string filter, string extension, string folder, FileNameStyle style, DateTime at) => new()
+    {
+        Title = title, Filter = filter, DefaultExt = extension, AddExtension = true,
+        FileName = FileNaming.FirstFree(folder, FileNaming.Stem(style, at), extension), InitialDirectory = folder
+    };
 
     private bool Store(string destination, Action<string> save, string message)
     {
         try
         {
-            WriteFile(destination, save, overwrite: true);
+            WriteStaged(Path.GetDirectoryName(destination)!, save, staging => File.Move(staging, destination, overwrite: true));
             RememberFile(destination);
             Notify(message, ToastKind.Success, Path.GetFileName(destination), [RevealAction(destination)]);
             return true;
@@ -1210,7 +1254,7 @@ internal sealed class ChalkakContext : ApplicationContext
         }
     }
 
-    private static void WriteImage(Bitmap image, string path, bool jpeg)
+    internal static void WriteImage(Bitmap image, string path, bool jpeg, int quality)
     {
         if (!jpeg)
         {
@@ -1219,8 +1263,15 @@ internal sealed class ChalkakContext : ApplicationContext
         }
         ImageCodecInfo codec = ImageCodecInfo.GetImageEncoders().First(item => item.FormatID == ImageFormat.Jpeg.Guid);
         using var parameters = new EncoderParameters(1);
-        parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 92L);
+        parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)quality);
         image.Save(path, codec, parameters);
+    }
+
+    private Task<string?> TryAutoSaveImageAsync(Bitmap image)
+    {
+        bool jpeg = settings.SaveFormat == SaveFormat.Jpeg;
+        int quality = settings.JpegQuality;
+        return TryAutoSaveAsync(jpeg ? "jpg" : "png", path => WriteImage(image, path, jpeg, quality));
     }
 
     private async Task<string?> TryAutoSaveAsync(string extension, Action<string> save)
@@ -1228,11 +1279,11 @@ internal sealed class ChalkakContext : ApplicationContext
         try
         {
             string folder = settings.SaveFolder;
-            string destination = Path.Combine(folder, FileName(extension));
-            await Task.Run(() =>
+            string stem = FileNaming.Stem(settings.FileNameStyle, DateTime.Now);
+            string destination = await Task.Run(() =>
             {
                 Directory.CreateDirectory(folder);
-                WriteFile(destination, save, overwrite: false);
+                return WriteNewFile(folder, stem, extension, save);
             });
             RememberFile(destination);
             return destination;
@@ -1315,8 +1366,9 @@ internal sealed class ChalkakContext : ApplicationContext
         try
         {
             if (Directory.Exists(folder))
-                foreach (string path in Directory.EnumerateFiles(folder, "chalkak-*"))
-                    if (IsCaptureFile(path) && !entries.ContainsKey(path))
+                // The save folder may be one with other pictures in it, so only files named like captures are taken.
+                foreach (string path in Directory.EnumerateFiles(folder))
+                    if (IsCaptureFile(path) && FileNaming.IsCaptureName(Path.GetFileName(path)) && !entries.ContainsKey(path))
                         entries.Add(path, File.GetLastWriteTime(path));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { Debug.WriteLine(ex); }
@@ -1426,13 +1478,40 @@ internal sealed class ChalkakContext : ApplicationContext
         catch (Exception ex) { Notify("저장 폴더를 열 수 없어요", ToastKind.Error, ex.Message); }
     }
 
-    private static void WriteFile(string destination, Action<string> save, bool overwrite)
+    /// <summary>
+    /// Saves a new file into <paramref name="folder"/> and returns where it went. Whether the name is free is found out
+    /// only by moving the file into place, so that two saves within the same second cannot overwrite each other.
+    /// </summary>
+    internal static string WriteNewFile(string folder, string stem, string extension, Action<string> save)
     {
-        string staging = Path.Combine(Path.GetDirectoryName(destination)!, $".chalkak-{Guid.NewGuid():N}.tmp");
+        string destination = "";
+        WriteStaged(folder, save, staging =>
+        {
+            for (int attempt = 1; ; attempt++)
+            {
+                destination = Path.Combine(folder, FileNaming.Candidate(stem, extension, attempt));
+                try
+                {
+                    File.Move(staging, destination, overwrite: false);
+                    return;
+                }
+                catch (IOException ex) when (attempt < FileNaming.LastAttempt && NameTaken(ex)) { }
+            }
+        });
+        return destination;
+    }
+
+    /// <summary>Whether a move failed only because the name is in use (ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS), so the next number may work.</summary>
+    internal static bool NameTaken(IOException error) => error.HResult is unchecked((int)0x800700B7) or unchecked((int)0x80070050);
+
+    /// <summary>Writes beside the destination first, so that a failed save leaves no partial file under the final name.</summary>
+    private static void WriteStaged(string folder, Action<string> save, Action<string> place)
+    {
+        string staging = Path.Combine(folder, $".chalkak-{Guid.NewGuid():N}.tmp");
         try
         {
             save(staging);
-            File.Move(staging, destination, overwrite);
+            place(staging);
         }
         finally
         {
@@ -1461,10 +1540,15 @@ internal sealed class ChalkakContext : ApplicationContext
         }
     }
 
-    private static void Notify(string message, ToastKind kind = ToastKind.Info, string? detail = null, IReadOnlyList<ToastAction>? actions = null) =>
-        Toast.ShowMessage(message, kind, detail, actions);
-
-    private static string FileName(string extension) => $"chalkak-{DateTime.Now:yyyyMMdd-HHmmss-fffffff}.{extension}";
+    /// <summary>A background notice waits its turn; any other replaces what is on screen at once.</summary>
+    private static void Notify(string message, ToastKind kind = ToastKind.Info, string? detail = null, IReadOnlyList<ToastAction>? actions = null,
+        bool background = false)
+    {
+        if (background)
+            Toast.ShowBackground(message, kind, detail, actions);
+        else
+            Toast.ShowMessage(message, kind, detail, actions);
+    }
 
     protected override void Dispose(bool disposing)
     {

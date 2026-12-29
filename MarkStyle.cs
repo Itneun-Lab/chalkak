@@ -115,4 +115,54 @@ internal static class MarkStyle
         }
         return Dominant(CollectionsMarshal.AsSpan(pixels));
     }
+
+    /// <summary>Blurs a 24 bpp picture in place with three box passes, which comes close to a Gaussian blur.
+    /// Samples past an edge repeat the edge pixel.</summary>
+    public static void Blur(Bitmap picture, int radius)
+    {
+        int width = picture.Width, height = picture.Height, stride = width * 3;
+        BitmapData data = picture.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadWrite, PixelFormat.Format24bppRgb);
+        try
+        {
+            var pixels = new byte[stride * height];
+            for (int y = 0; y < height; y++)
+                Marshal.Copy(data.Scan0 + y * data.Stride, pixels, y * stride, stride);
+            var across = new byte[pixels.Length];
+            // Columns are taken in bands, so that each step down reads neighbouring bytes.
+            const int band = 192;
+            for (int pass = 0; pass < 3; pass++)
+            {
+                Parallel.For(0, height, y =>
+                {
+                    for (int channel = 0; channel < 3; channel++)
+                        Average(pixels, across, y * stride + channel, 3, width, radius);
+                });
+                Parallel.For(0, (stride + band - 1) / band, index =>
+                {
+                    for (int x = index * band; x < Math.Min(stride, (index + 1) * band); x++)
+                        Average(across, pixels, x, stride, height, radius);
+                });
+            }
+            for (int y = 0; y < height; y++)
+                Marshal.Copy(pixels, y * stride, data.Scan0 + y * data.Stride, stride);
+        }
+        finally
+        {
+            picture.UnlockBits(data);
+        }
+    }
+
+    /// <summary>Replaces each sample of one line with the mean of those within the radius, kept as a running sum.</summary>
+    private static void Average(byte[] from, byte[] to, int first, int step, int count, int radius)
+    {
+        int window = 2 * radius + 1;
+        int sum = 0;
+        for (int i = -radius; i <= radius; i++)
+            sum += from[first + Math.Clamp(i, 0, count - 1) * step];
+        for (int i = 0; i < count; i++)
+        {
+            to[first + i * step] = (byte)((sum + radius) / window);
+            sum += from[first + Math.Min(i + radius + 1, count - 1) * step] - from[first + Math.Max(i - radius, 0) * step];
+        }
+    }
 }

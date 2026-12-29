@@ -49,6 +49,8 @@ internal sealed class CaptureOverlay : Form
     private bool clickPending;
     private bool selectingMonitor;
     private Rectangle pointerPlacement;
+    /// <summary>Where the captured pointer's hot spot was put, so that it can be fitted again when the selection changes.</summary>
+    private Point pointerSpot;
     private bool pointerLocked;
     private bool systemCursorHidden;
     private Rectangle selected;
@@ -691,7 +693,10 @@ internal sealed class CaptureOverlay : Form
             var next = dragBounds;
             next.Offset(dx, dy);
             if (!pointerPlacement.IsEmpty)
+            {
                 pointerPlacement.Offset(next.X - selected.X, next.Y - selected.Y);
+                pointerSpot.Offset(next.X - selected.X, next.Y - selected.Y);
+            }
             UpdateSelection(next);
             return;
         }
@@ -845,10 +850,11 @@ internal sealed class CaptureOverlay : Form
         area.Offset(desktop.Location);
         if (next == selected || !DesktopCapture.IsVisible(area, monitors))
             return;
-        if (!pointerPlacement.IsEmpty)
+        if (!pointerPlacement.IsEmpty && pointer is not null)
         {
-            pointerPlacement.Offset(next.X - selected.X, next.Y - selected.Y);
-            pointerPlacement.Intersect(next);
+            pointerSpot.Offset(next.X - selected.X, next.Y - selected.Y);
+            // Fitted again rather than cut to the selection, so the cursor keeps its shape; painting clips it.
+            pointerPlacement = pointer.FitAt(pointerSpot, next);
         }
         UpdateSelection(next);
         PlaceToolbar();
@@ -928,6 +934,7 @@ internal sealed class CaptureOverlay : Form
         if (pointer is null)
             return;
 
+        pointerSpot = location;
         Rectangle next = pointer.FitAt(location, selected);
         if (next == pointerPlacement)
             return;

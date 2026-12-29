@@ -148,5 +148,15 @@ using (var picture = Picture(5, 5, Color.Black))
     Check("corners belong to the ring", Around(picture, new Rectangle(2, 2, 1, 1), coral));
 }
 
+// The canvas and the editor are controls, so their checks run on a single-threaded apartment.
+var ui = new Thread(() =>
+{
+    CanvasTests.Run(Check);
+    EditorTests.Run(Check);
+});
+ui.SetApartmentState(ApartmentState.STA);
+ui.Start();
+ui.Join();
+
 Console.WriteLine($"{passed} passed, {failed} failed");
 return failed == 0 ? 0 : 1;

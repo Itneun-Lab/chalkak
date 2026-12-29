@@ -57,7 +57,7 @@ internal sealed class PinnedCapture : Form
             ? "휠이나 드래그로 스크롤 · 가운데 버튼 드래그로 창 이동 · 가장자리로 크기 조절 · Ctrl+휠로 투명도 · 두 번 클릭해서 맨 위로 · 우클릭 메뉴"
             : "드래그로 이동 · 가장자리로 크기 조절 · 휠로 확대 · Ctrl+휠로 투명도 · 두 번 클릭해서 맞춤 · 우클릭 메뉴");
 
-        menu.Items.Add(Command("복사", "Ctrl+C", async () => await commands.Copy(image)));
+        menu.Items.Add(Command("복사", "Ctrl+C", async () => await CopyAsync()));
         menu.Items.Add(Command("저장", "Ctrl+S", () => commands.Save(image)));
         menu.Items.Add(Command("편집", "Ctrl+E", () => commands.Edit((Bitmap)image.Clone())));
         menu.Items.Add(new ToolStripSeparator());
@@ -132,6 +132,13 @@ internal sealed class PinnedCapture : Form
         };
     }
 
+    /// <summary>Copies a clone: copying retries while the clipboard is busy, and the pin may be closed meanwhile.</summary>
+    private async Task CopyAsync()
+    {
+        using var copy = (Bitmap)image.Clone();
+        await commands.Copy(copy);
+    }
+
     private void SetOpacity(double value) => Opacity = Math.Clamp(value, .2, 1);
 
     private void ActualSize()
@@ -150,7 +157,7 @@ internal sealed class PinnedCapture : Form
                 Close();
                 return true;
             case Keys.Control | Keys.C:
-                _ = commands.Copy(image);
+                _ = CopyAsync();
                 return true;
             case Keys.Control | Keys.S:
                 commands.Save(image);

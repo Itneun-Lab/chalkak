@@ -139,18 +139,22 @@ internal static class UpdateChecker
         if (!release.TryGetProperty("assets", out JsonElement assets) || assets.ValueKind != JsonValueKind.Array)
             return null;
 
-        var files = new Dictionary<string, Uri>(StringComparer.OrdinalIgnoreCase);
+        // Keeps the order of the release's list, which decides between installers none of which is named after the tag.
+        var files = new OrderedDictionary<string, Uri>(StringComparer.OrdinalIgnoreCase);
         foreach (JsonElement asset in assets.EnumerateArray())
         {
             if (asset.ValueKind == JsonValueKind.Object && Text(asset, "name") is { } name && WebAddress(Text(asset, "browser_download_url")) is { } address)
                 files.TryAdd(name, address);
         }
-        string? installer = files.Keys.FirstOrDefault(name =>
+        // Only an installer with its checksum beside it can be verified; of several, the one named after the tag.
+        string[] verifiable = [.. files.Keys.Where(name =>
             name.StartsWith(InstallerPrefix, StringComparison.OrdinalIgnoreCase) && name.EndsWith(".msi", StringComparison.OrdinalIgnoreCase) &&
-            name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0);
-        if (installer is null || !files.TryGetValue(installer + ".sha256", out Uri? hash))
+            name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && files.ContainsKey(name + ".sha256"))];
+        string tagged = InstallerPrefix + tag.TrimStart('v', 'V') + ".msi";
+        string? installer = verifiable.FirstOrDefault(name => name.Equals(tagged, StringComparison.OrdinalIgnoreCase)) ?? verifiable.FirstOrDefault();
+        if (installer is null)
             return null;
-        return new UpdateRelease(version, tag, installer, files[installer], hash, WebAddress(Text(release, "html_url")));
+        return new UpdateRelease(version, tag, installer, files[installer], files[installer + ".sha256"], WebAddress(Text(release, "html_url")));
     }
 
     /// <summary>

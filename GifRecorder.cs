@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Drawing.Imaging;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 
 namespace Chalkak;
 
@@ -8,7 +10,7 @@ internal static class GifRecorder
     public const int MaximumSeconds = 60;
     public static readonly int[] FrameRates = [5, 10, 15, 20];
     public static async Task RecordAsync(Rectangle area, string output, int framesPerSecond,
-        bool showCursor, ClickIndicators? clicks, CancellationToken stop)
+        bool showCursor, ClickIndicators? clicks, CancellationToken stop, Action<Graphics>? grab = null)
     {
         Size size = area.Size;
         using var file = new FileStream(output, FileMode.CreateNew, FileAccess.Write);
@@ -19,6 +21,7 @@ internal static class GifRecorder
         var monitors = DesktopCapture.Monitors();
         using var image = new Bitmap(size.Width, size.Height, PixelFormat.Format24bppRgb);
         using var painter = Graphics.FromImage(image);
+        grab ??= target => DesktopCapture.Copy(area, target, monitors);
         var cursor = showCursor ? new ScreenPointer.Live() : null;
 
         var interval = TimeSpan.FromSeconds(1d / framesPerSecond);
@@ -28,23 +31,36 @@ internal static class GifRecorder
         TimeSpan? stopTime = null;
         Rectangle pendingRegion = Rectangle.Empty;
         int pendingTransparency = -1;
+        ExceptionDispatchInfo? unreadable = null;
 
         do
         {
             TimeSpan capturedAt = clock.Elapsed;
-            DesktopCapture.Copy(area, painter, monitors);
-            clicks?.DrawFrame(painter);
-            cursor?.DrawFrame(painter, area, size);
-            if (optimizer.TryEncode(image, encodedFrame, out Rectangle region, out int transparent))
+            bool read = true;
+            try { grab(painter); }
+            catch (ExternalException ex)
             {
-                TimeSpan frameTime = GifTime(capturedAt);
-                if (!pendingRegion.IsEmpty)
-                    gif.WriteFrame(pendingFrame, pendingRegion, pendingTransparency, frameTime - previousTime);
-                pendingFrame.SetLength(0);
-                encodedFrame.WriteTo(pendingFrame);
-                pendingRegion = region;
-                pendingTransparency = transparent;
-                previousTime = frameTime;
+                // The screen cannot be read for a moment (locked, or behind a secure prompt). No frame is written,
+                // so the one before stays on screen until the next that can be read.
+                unreadable = ExceptionDispatchInfo.Capture(ex);
+                read = false;
+            }
+            if (read)
+            {
+                clicks?.DrawFrame(painter);
+                cursor?.DrawFrame(painter, area, size);
+                if (optimizer.TryEncode(image, encodedFrame, out Rectangle region, out int transparent))
+                {
+                    // The first frame covers the recording from its start, even when earlier reads failed.
+                    TimeSpan frameTime = pendingRegion.IsEmpty ? TimeSpan.Zero : GifTime(capturedAt);
+                    if (!pendingRegion.IsEmpty)
+                        gif.WriteFrame(pendingFrame, pendingRegion, pendingTransparency, frameTime - previousTime);
+                    pendingFrame.SetLength(0);
+                    encodedFrame.WriteTo(pendingFrame);
+                    pendingRegion = region;
+                    pendingTransparency = transparent;
+                    previousTime = frameTime;
+                }
             }
 
             TimeSpan nextFrame = capturedAt + interval;
@@ -59,6 +75,8 @@ internal static class GifRecorder
             }
         } while (!stop.IsCancellationRequested && clock.Elapsed < limit);
 
+        if (pendingRegion.IsEmpty)
+            unreadable?.Throw();
         TimeSpan end = stopTime ?? clock.Elapsed;
         if (end > limit)
             end = limit;

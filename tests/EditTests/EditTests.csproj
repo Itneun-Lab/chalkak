@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Checks the editor's mark painting rules: dotnet run -c Release (exit code 0 = all passed). -->
+  <!-- Checks the editor, its canvas and mark painting rules without showing a window:
+       dotnet run -c Release (exit code 0 = all passed). -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
@@ -10,6 +11,8 @@
     <RootNamespace>Chalkak</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="..\..\MarkStyle.cs" Link="MarkStyle.cs" />
+    <!-- The editor draws on most of the app, so every source except its entry point is compiled in. -->
+    <Compile Include="..\..\*.cs" Exclude="..\..\Program.cs" LinkBase="App" />
+    <EmbeddedResource Include="..\..\Assets\chalkak.ico" LogicalName="Chalkak.Icon" />
   </ItemGroup>
 </Project>

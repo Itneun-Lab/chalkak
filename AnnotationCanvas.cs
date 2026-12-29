@@ -4,12 +4,13 @@ using System.Drawing.Imaging;
 
 namespace Chalkak;
 
-internal enum AnnotationKind { Rectangle, Ellipse, Arrow, Text, Pen, Mosaic, Select, Crop, Number, Line, Highlight, Erase }
+internal enum AnnotationKind { Rectangle, Ellipse, Arrow, Text, Pen, Mosaic, Select, Crop, Number, Line, Highlight, Erase, Blur }
 
 internal sealed class AnnotationCanvas : Control
 {
     public const int DefaultNumberDiameter = 20;
     public const int DefaultMosaicCellSize = 15;
+    public const int DefaultBlurRadius = 8;
     private const float MinimumZoom = .1f;
     private const float MaximumZoom = 8f;
     private static readonly float[] ZoomSteps = [.1f, .25f, .33f, .5f, .67f, .75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f, 6f, 8f];
@@ -22,6 +23,9 @@ internal sealed class AnnotationCanvas : Control
     private readonly FontFamily textFamily = new("Malgun Gothic");
     private readonly List<PointF> stroke = [];
     private readonly Dictionary<(Rectangle Area, Rectangle Crop), Color> surroundings = [];
+    // Blurring is slow enough to keep: one finished picture per blurred area, dropped as soon as it stops being drawn.
+    private readonly Dictionary<BlurKey, Bitmap> blurs = [];
+    private readonly HashSet<BlurKey> blursDrawn = [];
     private AnnotationKind kind;
     private Annotation? draft;
     private Rectangle crop;
@@ -60,6 +64,8 @@ internal sealed class AnnotationCanvas : Control
     internal int NumberDiameter { get; set; } = DefaultNumberDiameter;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal int MosaicCellSize { get; set; } = DefaultMosaicCellSize;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal int BlurRadius { get; set; } = DefaultBlurRadius;
     /// <summary>Line thickness for new marks, relative to the width chosen for this image.</summary>
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal float MarkWeight { get; set; } = 1f;
@@ -96,6 +102,7 @@ internal sealed class AnnotationCanvas : Control
     public Color? SelectedColor => CanDelete && UsesColor(marks[selection].Kind) ? marks[selection].Color : null;
     public int? SelectedNumberDiameter => CanDelete && marks[selection].Kind == AnnotationKind.Number ? marks[selection].Diameter : null;
     public int? SelectedMosaicCellSize => CanDelete && marks[selection].Kind == AnnotationKind.Mosaic ? marks[selection].CellSize : null;
+    public int? SelectedBlurRadius => CanDelete && marks[selection].Kind == AnnotationKind.Blur ? marks[selection].BlurRadius : null;
     public float? SelectedWeight => CanDelete && UsesWeight(marks[selection].Kind) ? marks[selection].Weight : null;
     public float? SelectedTextScale => CanDelete && marks[selection].Kind == AnnotationKind.Text ? marks[selection].TextScale : null;
     public int? SelectedBorder => CanDelete && UsesBorder(marks[selection].Kind) ? marks[selection].Border : null;
@@ -121,7 +128,7 @@ internal sealed class AnnotationCanvas : Control
         or AnnotationKind.Arrow or AnnotationKind.Line or AnnotationKind.Pen or AnnotationKind.Highlight;
 
     public static bool UsesColor(AnnotationKind kind) => kind is not (AnnotationKind.Select or AnnotationKind.Crop
-        or AnnotationKind.Mosaic or AnnotationKind.Erase);
+        or AnnotationKind.Mosaic or AnnotationKind.Erase or AnnotationKind.Blur);
 
     /// <summary>Shapes with a border of their own, whose border and fill opacity can be chosen.</summary>
     public static bool UsesBorder(AnnotationKind kind) => kind is AnnotationKind.Rectangle or AnnotationKind.Ellipse;
@@ -251,6 +258,12 @@ internal sealed class AnnotationCanvas : Control
             ChangeSelected(marks[selection] with { CellSize = cellSize });
     }
 
+    public void SetSelectedBlurRadius(int radius)
+    {
+        if (SelectedBlurRadius is int current && current != radius)
+            ChangeSelected(marks[selection] with { BlurRadius = radius });
+    }
+
     public bool DeleteSelected()
     {
         if (!CanDelete || transformStart is not null)
@@ -310,8 +323,13 @@ internal sealed class AnnotationCanvas : Control
     public void ZoomIn(Point? anchor = null) =>
         ZoomTo(ZoomSteps.FirstOrDefault(step => step > ViewScale + .001f, MaximumZoom), anchor);
 
-    public void ZoomOut(Point? anchor = null) =>
-        ZoomTo(ZoomSteps.LastOrDefault(step => step < ViewScale - .001f, MinimumZoom), anchor);
+    public void ZoomOut(Point? anchor = null)
+    {
+        float next = ZoomSteps.LastOrDefault(step => step < ViewScale - .001f, MinimumZoom);
+        // A very long picture fits below the smallest step, where going to that step would enlarge it.
+        if (next < ViewScale)
+            ZoomTo(next, anchor);
+    }
 
     public void ZoomToActual() => ZoomTo(1f);
 
@@ -333,7 +351,7 @@ internal sealed class AnnotationCanvas : Control
             {
                 using var target = Graphics.FromImage(result);
                 target.TranslateTransform(-crop.X, -crop.Y);
-                DrawMarks(target, includeDraft: false);
+                DrawMarks(target, onScreen: false);
             }
             return result;
         }
@@ -366,7 +384,7 @@ internal sealed class AnnotationCanvas : Control
             g.TranslateTransform(bounds.X, bounds.Y);
             g.ScaleTransform((float)bounds.Width / crop.Width, (float)bounds.Height / crop.Height);
             g.TranslateTransform(-crop.X, -crop.Y);
-            DrawMarks(g, includeDraft: true);
+            DrawMarks(g, onScreen: true);
         }
         finally { g.Restore(state); }
         DrawChrome(g, bounds);
@@ -400,11 +418,10 @@ internal sealed class AnnotationCanvas : Control
                 }
                 return;
             }
-            PointF probe = ToImage(e.Location, clamp: false);
-            Grip held = GripAt(probe);
+            Grip held = GripAt(e.Location);
             if (held == Grip.None)
             {
-                selection = MarkAt(probe);
+                selection = MarkAt(e.Location);
                 held = selection >= 0 ? Grip.Move : Grip.None;
             }
             if (e.Clicks == 2 && held == Grip.Move && CanEditText)
@@ -416,7 +433,7 @@ internal sealed class AnnotationCanvas : Control
             if (held != Grip.None)
             {
                 grip = held;
-                transformStart = ToImage(e.Location);
+                transformStart = ToImage(e.Location, marks[selection].Kind);
                 Capture = true;
             }
             UpdateMarks();
@@ -425,7 +442,7 @@ internal sealed class AnnotationCanvas : Control
         if (!view.Contains(e.Location))
             return;
 
-        PointF at = ToImage(e.Location);
+        PointF at = ToImage(e.Location, Kind);
         if (Kind == AnnotationKind.Number)
         {
             int number = 1 + marks.Where(mark => mark.Kind == AnnotationKind.Number).Select(mark => int.Parse(mark.Text)).DefaultIfEmpty().Max();
@@ -449,7 +466,7 @@ internal sealed class AnnotationCanvas : Control
             return;
         }
 
-        draft = new Annotation(Kind, at, at, MarkColor, "", CellSize: MosaicCellSize, Weight: MarkWeight);
+        draft = new Annotation(Kind, at, at, MarkColor, "", CellSize: MosaicCellSize, Weight: MarkWeight, BlurRadius: BlurRadius);
         if (UsesBorder(Kind))
             draft = draft.Value with { Border = MarkBorder, Fill = MarkFill, FillOpacity = MarkFillOpacity };
         else if (Kind == AnnotationKind.Erase)
@@ -474,13 +491,13 @@ internal sealed class AnnotationCanvas : Control
         }
         if (transformStart is PointF start && selection >= 0)
         {
-            transformPreview = Transform(marks[selection], start, ToImage(e.Location), Constrained);
+            transformPreview = Transform(marks[selection], start, ToImage(e.Location, marks[selection].Kind), Constrained);
             Invalidate();
             return;
         }
         if (draft is Annotation mark)
         {
-            PointF end = ToImage(e.Location);
+            PointF end = ToImage(e.Location, mark.Kind);
             bool constrain = Constrained;
             if (constrain)
                 end = Constrain(mark.Kind, mark.Start, end);
@@ -502,7 +519,7 @@ internal sealed class AnnotationCanvas : Control
         UpdateCursor(e.Location);
         if (Kind == AnnotationKind.Select)
         {
-            int over = ImageBounds().Contains(e.Location) ? MarkAt(ToImage(e.Location, clamp: false)) : -1;
+            int over = ImageBounds().Contains(e.Location) ? MarkAt(e.Location) : -1;
             if (over != hover)
             {
                 hover = over;
@@ -533,7 +550,7 @@ internal sealed class AnnotationCanvas : Control
         }
         if (e.Button == MouseButtons.Left && transformStart is PointF start && selection >= 0)
         {
-            Annotation updated = Transform(marks[selection], start, ToImage(e.Location), Constrained);
+            Annotation updated = Transform(marks[selection], start, ToImage(e.Location, marks[selection].Kind), Constrained);
             transformStart = null;
             transformPreview = null;
             Capture = false;
@@ -548,7 +565,7 @@ internal sealed class AnnotationCanvas : Control
 
         draft = null;
         Capture = false;
-        PointF end = ToImage(e.Location);
+        PointF end = ToImage(e.Location, mark.Kind);
         bool constrain = Constrained;
         mark = mark with { End = constrain ? Constrain(mark.Kind, mark.Start, end) : end };
         if (mark.Kind == AnnotationKind.Crop)
@@ -574,7 +591,7 @@ internal sealed class AnnotationCanvas : Control
         }
         if (IsDrawable(mark))
         {
-            if (mark.Kind is AnnotationKind.Mosaic or AnnotationKind.Erase)
+            if (mark.Kind is AnnotationKind.Mosaic or AnnotationKind.Erase or AnnotationKind.Blur)
                 kind = AnnotationKind.Select;
             AddMark(mark);
             UpdateCursor(e.Location);
@@ -702,25 +719,45 @@ internal sealed class AnnotationCanvas : Control
         ViewChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private PointF ToImage(Point point, bool clamp = true)
+    /// <summary>
+    /// True for marks drawn with GDI+'s default pixel offset, where a whole number is the middle of an image pixel.
+    /// Areas and the crop count whole pixels from their edges instead.
+    /// </summary>
+    private static bool OnPixelCentres(AnnotationKind kind) => kind is not (AnnotationKind.Mosaic or AnnotationKind.Erase
+        or AnnotationKind.Blur or AnnotationKind.Crop);
+
+    /// <summary>The image position that a mark of this kind takes from a screen pixel.</summary>
+    private PointF ToImage(Point point, AnnotationKind kind, bool clamp = true)
     {
         Rectangle bounds = ImageBounds();
-        float x = (float)(point.X - bounds.Left) * crop.Width / bounds.Width;
-        float y = (float)(point.Y - bounds.Top) * crop.Height / bounds.Height;
+        // A shape goes under the middle of the screen pixel pointed at, so it is saved where it was drawn at any zoom.
+        float half = OnPixelCentres(kind) ? .5f : 0;
+        float x = (float)(point.X - bounds.Left) * crop.Width / bounds.Width + half * ((float)crop.Width / bounds.Width - 1);
+        float y = (float)(point.Y - bounds.Top) * crop.Height / bounds.Height + half * ((float)crop.Height / bounds.Height - 1);
+        if (kind == AnnotationKind.Crop)
+        {
+            // A crop keeps whole pixels: each end snaps to the nearest pixel edge, the far edges included.
+            return new PointF(crop.X + Math.Clamp(MathF.Round(x, MidpointRounding.AwayFromZero), 0, crop.Width),
+                crop.Y + Math.Clamp(MathF.Round(y, MidpointRounding.AwayFromZero), 0, crop.Height));
+        }
         return clamp ? new PointF(crop.X + Math.Clamp(x, 0, crop.Width - 1), crop.Y + Math.Clamp(y, 0, crop.Height - 1))
             : new PointF(crop.X + x, crop.Y + y);
     }
 
-    private PointF ToView(PointF point)
+    /// <summary>Where a position of a mark of this kind shows on screen; the reverse of <see cref="ToImage"/>.</summary>
+    private PointF ToView(PointF point, AnnotationKind kind)
     {
         Rectangle bounds = ImageBounds();
-        return new PointF(bounds.X + (point.X - crop.X) * bounds.Width / crop.Width, bounds.Y + (point.Y - crop.Y) * bounds.Height / crop.Height);
+        float half = OnPixelCentres(kind) ? .5f : 0;
+        return new PointF(
+            bounds.X + (point.X - crop.X) * bounds.Width / crop.Width + half * ((float)bounds.Width / crop.Width - 1),
+            bounds.Y + (point.Y - crop.Y) * bounds.Height / crop.Height + half * ((float)bounds.Height / crop.Height - 1));
     }
 
-    private RectangleF ToView(RectangleF area)
+    private RectangleF ToView(RectangleF area, AnnotationKind kind)
     {
-        PointF a = ToView(area.Location);
-        PointF b = ToView(new PointF(area.Right, area.Bottom));
+        PointF a = ToView(area.Location, kind);
+        PointF b = ToView(new PointF(area.Right, area.Bottom), kind);
         return RectangleF.FromLTRB(a.X, a.Y, b.X, b.Y);
     }
 
@@ -738,9 +775,8 @@ internal sealed class AnnotationCanvas : Control
             Cursor = Kind == AnnotationKind.Text ? Cursors.IBeam : Cursors.Cross;
             return;
         }
-        PointF at = ToImage(location, clamp: false);
-        Grip over = transformStart is not null ? grip : GripAt(at);
-        if (over == Grip.None && MarkAt(at) >= 0)
+        Grip over = transformStart is not null ? grip : GripAt(location);
+        if (over == Grip.None && MarkAt(location) >= 0)
             over = Grip.Move;
         Cursor = over switch
         {
@@ -796,24 +832,49 @@ internal sealed class AnnotationCanvas : Control
         MarksChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private void DrawMarks(Graphics target, bool includeDraft)
+    /// <param name="onScreen">True for the editor view, which also shows the drag in progress; false for the saved picture.</param>
+    private void DrawMarks(Graphics target, bool onScreen)
     {
         target.SmoothingMode = SmoothingMode.AntiAlias;
         Annotation Shown(int i) =>
-            includeDraft && i == selection && transformPreview is Annotation previewMark ? previewMark : marks[i];
-        // A mosaic reads the original picture, so it needs every erased area, wherever that sits in the list.
+            onScreen && i == selection && transformPreview is Annotation previewMark ? previewMark : marks[i];
+        // A mosaic or blur reads the original picture, so it needs every erased area, wherever that sits in the list.
+        blursDrawn.Clear();
         List<Annotation> erased = Enumerable.Range(0, marks.Count).Select(Shown)
             .Where(mark => mark.Kind == AnnotationKind.Erase).ToList();
-        if (includeDraft && draft is { Kind: AnnotationKind.Erase } pending && IsDrawable(pending))
+        if (onScreen && draft is { Kind: AnnotationKind.Erase } pending && IsDrawable(pending))
             erased.Add(pending);
+        // The view shows the picture with pixel edges on whole numbers. Shapes are saved with pixel centres there,
+        // so over the view they move by half an image pixel to sit where the saved picture will have them.
+        void Placed(AnnotationKind kind, Action draw)
+        {
+            if (!onScreen || !OnPixelCentres(kind))
+            {
+                draw();
+                return;
+            }
+            GraphicsState state = target.Save();
+            target.PixelOffsetMode = PixelOffsetMode.Half;
+            target.TranslateTransform(.5f, .5f);
+            draw();
+            target.Restore(state);
+        }
         for (int i = 0; i < marks.Count; i++)
-            DrawMark(target, Shown(i), erased);
-        if (includeDraft && draft is Annotation preview)
+        {
+            Annotation mark = Shown(i);
+            Placed(mark.Kind, () => DrawMark(target, mark, erased));
+        }
+        if (onScreen && draft is Annotation preview)
         {
             if (preview.Kind is AnnotationKind.Pen or AnnotationKind.Highlight)
-                DrawStroke(target, preview with { Stroke = stroke.ToArray() });
+                Placed(preview.Kind, () => DrawStroke(target, preview with { Stroke = stroke.ToArray() }));
             else if (preview.Kind != AnnotationKind.Crop && IsDrawable(preview))
-                DrawMark(target, preview, erased);
+                Placed(preview.Kind, () => DrawMark(target, preview, erased));
+        }
+        foreach (BlurKey stale in blurs.Keys.Where(key => !blursDrawn.Contains(key)).ToArray())
+        {
+            blurs[stale].Dispose();
+            blurs.Remove(stale);
         }
     }
 
@@ -823,7 +884,7 @@ internal sealed class AnnotationCanvas : Control
         g.SmoothingMode = SmoothingMode.AntiAlias;
         if (draft is Annotation { Kind: AnnotationKind.Crop } cropDraft && IsDrawable(cropDraft))
         {
-            RectangleF area = ToView(RectangleF.Intersect(BoundsBetween(cropDraft), crop));
+            RectangleF area = ToView(RectangleF.Intersect(BoundsBetween(cropDraft), crop), AnnotationKind.Crop);
             using (var outside = new Region(bounds))
             {
                 outside.Exclude(area);
@@ -848,7 +909,7 @@ internal sealed class AnnotationCanvas : Control
             return;
         if (hover >= 0 && hover != selection && hover < marks.Count && transformStart is null)
         {
-            RectangleF area = RectangleF.Inflate(ToView(MarkBounds(marks[hover])), Px(3), Px(3));
+            RectangleF area = RectangleF.Inflate(ToView(MarkBounds(marks[hover]), marks[hover].Kind), Px(3), Px(3));
             using var outline = new Pen(Color.FromArgb(150, Appearance.Accent), 1f);
             g.DrawRectangle(outline, area.X, area.Y, area.Width, area.Height);
         }
@@ -857,7 +918,7 @@ internal sealed class AnnotationCanvas : Control
         Annotation selected = transformPreview ?? marks[selection];
         if (selected.Kind is not (AnnotationKind.Arrow or AnnotationKind.Line))
         {
-            RectangleF area = RectangleF.Inflate(ToView(MarkBounds(selected)), Px(4), Px(4));
+            RectangleF area = RectangleF.Inflate(ToView(MarkBounds(selected), selected.Kind), Px(4), Px(4));
             using var outline = new Pen(Appearance.Accent, Px(1)) { DashStyle = DashStyle.Dash };
             g.DrawRectangle(outline, area.X, area.Y, area.Width, area.Height);
         }
@@ -865,7 +926,7 @@ internal sealed class AnnotationCanvas : Control
         using var ring = new Pen(Appearance.Accent, Px(2));
         foreach ((_, PointF point) in Handles(selected))
         {
-            PointF at = ToView(point);
+            PointF at = ToView(point, selected.Kind);
             var handle = new RectangleF(at.X - size / 2f, at.Y - size / 2f, size, size);
             g.FillEllipse(Brushes.White, handle);
             g.DrawEllipse(ring, handle);
@@ -916,6 +977,9 @@ internal sealed class AnnotationCanvas : Control
                 return;
             case AnnotationKind.Erase:
                 DrawErase(target, mark);
+                return;
+            case AnnotationKind.Blur:
+                DrawBlur(target, mark, erased);
                 return;
             case AnnotationKind.Text:
             {
@@ -1057,6 +1121,40 @@ internal sealed class AnnotationCanvas : Control
         target.Restore(state);
     }
 
+    private void DrawBlur(Graphics target, Annotation mark, List<Annotation> erased)
+    {
+        Rectangle area = Rectangle.Intersect(PixelBounds(mark), crop);
+        if (area.Width <= 0 || area.Height <= 0)
+            return;
+
+        // Three passes read three radii past the area. Cropped-away pixels are no longer in the picture.
+        int reach = 3 * mark.BlurRadius;
+        Rectangle read = Rectangle.Intersect(Rectangle.Inflate(area, reach, reach), crop);
+        // Erased areas are filled into the copy that gets blurred, so nothing erased spreads back out.
+        List<Annotation> covering = erased.FindAll(erase => PixelBounds(erase).IntersectsWith(read));
+        var key = new BlurKey(area, read, mark.BlurRadius, string.Concat(covering.Select(erase =>
+            $"{PixelBounds(erase)}{(erase.Fill ?? SurroundingColor(PixelBounds(erase))).ToArgb()};")));
+        if (!blurs.TryGetValue(key, out Bitmap? blurred))
+        {
+            using Bitmap picture = source.Clone(read, PixelFormat.Format24bppRgb);
+            using (var copy = Graphics.FromImage(picture))
+            {
+                copy.TranslateTransform(-read.X, -read.Y);
+                foreach (Annotation erase in covering)
+                    DrawErase(copy, erase);
+            }
+            MarkStyle.Blur(picture, mark.BlurRadius);
+            blurs[key] = blurred = picture.Clone(new Rectangle(area.X - read.X, area.Y - read.Y, area.Width, area.Height),
+                PixelFormat.Format24bppRgb);
+        }
+        blursDrawn.Add(key);
+        GraphicsState state = target.Save();
+        target.InterpolationMode = InterpolationMode.NearestNeighbor;
+        target.PixelOffsetMode = PixelOffsetMode.Half;
+        target.DrawImage(blurred, area, new Rectangle(Point.Empty, area.Size), GraphicsUnit.Pixel);
+        target.Restore(state);
+    }
+
     private void DrawStroke(Graphics target, Annotation mark)
     {
         ReadOnlySpan<PointF> points = mark.Stroke;
@@ -1151,10 +1249,10 @@ internal sealed class AnnotationCanvas : Control
     private static RectangleF BoundsBetween(Annotation mark) => RectangleF.FromLTRB(Math.Min(mark.Start.X, mark.End.X),
         Math.Min(mark.Start.Y, mark.End.Y), Math.Max(mark.Start.X, mark.End.X), Math.Max(mark.Start.Y, mark.End.Y));
 
-    private int MarkAt(PointF at)
+    private int MarkAt(Point location)
     {
         float tolerance = Px(5) / ViewScale;
-        return marks.FindLastIndex(mark => HitTest(mark, at, tolerance));
+        return marks.FindLastIndex(mark => HitTest(mark, ToImage(location, mark.Kind, clamp: false), tolerance));
     }
 
     private bool HitTest(Annotation mark, PointF at, float tolerance)
@@ -1194,7 +1292,8 @@ internal sealed class AnnotationCanvas : Control
             yield return (Grip.Start, mark.Start);
             yield return (Grip.End, mark.End);
         }
-        else if (mark.Kind is AnnotationKind.Rectangle or AnnotationKind.Ellipse or AnnotationKind.Mosaic or AnnotationKind.Erase)
+        else if (mark.Kind is AnnotationKind.Rectangle or AnnotationKind.Ellipse or AnnotationKind.Mosaic or AnnotationKind.Erase
+            or AnnotationKind.Blur)
         {
             RectangleF bounds = BoundsBetween(mark);
             yield return (Grip.TopLeft, bounds.Location);
@@ -1204,11 +1303,12 @@ internal sealed class AnnotationCanvas : Control
         }
     }
 
-    private Grip GripAt(PointF at)
+    private Grip GripAt(Point location)
     {
         if (!CanDelete)
             return Grip.None;
         float tolerance = Px(7) / ViewScale;
+        PointF at = ToImage(location, marks[selection].Kind, clamp: false);
         foreach ((Grip handle, PointF point) in Handles(marks[selection]))
         {
             if (Math.Abs(point.X - at.X) <= tolerance && Math.Abs(point.Y - at.Y) <= tolerance)
@@ -1221,7 +1321,7 @@ internal sealed class AnnotationCanvas : Control
     {
         float dx = point.X - anchor.X, dy = point.Y - anchor.Y;
         if (kind is AnnotationKind.Rectangle or AnnotationKind.Ellipse or AnnotationKind.Mosaic or AnnotationKind.Erase
-            or AnnotationKind.Crop)
+            or AnnotationKind.Blur or AnnotationKind.Crop)
         {
             float size = Math.Max(Math.Abs(dx), Math.Abs(dy));
             return new PointF(anchor.X + (dx < 0 ? -size : size), anchor.Y + (dy < 0 ? -size : size));
@@ -1270,14 +1370,22 @@ internal sealed class AnnotationCanvas : Control
     protected override void Dispose(bool disposing)
     {
         if (disposing)
+        {
             textFamily.Dispose();
+            foreach (Bitmap blurred in blurs.Values)
+                blurred.Dispose();
+            blurs.Clear();
+        }
         base.Dispose(disposing);
     }
 
     private enum Grip { None, Move, Start, End, TopLeft, TopRight, BottomLeft, BottomRight }
 
+    private readonly record struct BlurKey(Rectangle Area, Rectangle Read, int Radius, string Erased);
+
     private readonly record struct Annotation(AnnotationKind Kind, PointF Start, PointF End, Color Color, string Text,
         PointF[]? Stroke = null, int Diameter = DefaultNumberDiameter, int CellSize = DefaultMosaicCellSize,
-        float Weight = 1f, float TextScale = 1f, int Border = 100, Color? Fill = null, int FillOpacity = MarkStyle.DefaultFillOpacity);
+        float Weight = 1f, float TextScale = 1f, int Border = 100, Color? Fill = null, int FillOpacity = MarkStyle.DefaultFillOpacity,
+        int BlurRadius = DefaultBlurRadius);
     private readonly record struct Edit(int Index, Annotation? Before, Annotation? After, Rectangle BeforeCrop, Rectangle AfterCrop, int Revision = 0);
 }

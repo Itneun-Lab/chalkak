@@ -17,6 +17,14 @@ internal static class UpdatePanel
     public static readonly Color Bar = Color.FromArgb(127, 212, 255);
     public static readonly Color Failed = Color.FromArgb(255, 120, 136);
 
+    /// <summary>
+    /// A point on the monitor the download panel is on, handed to the helper so that its install panel comes up there too.
+    /// Null without a download panel.
+    /// </summary>
+    public static Point? Anchor { get; set; }
+
+    public static Point AnchorFor(Rectangle work) => new(work.Left + work.Width / 2, work.Top + work.Height / 2);
+
     /// <summary>"12초", or "1분 5초" from a minute on.</summary>
     public static string Elapsed(TimeSpan time)
     {

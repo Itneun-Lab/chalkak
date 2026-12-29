@@ -1,7 +1,7 @@
 ﻿<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package Name="Chalkak" Manufacturer="Itneun Lab" Version="$(var.Version)"
            UpgradeCode="8A8F9E95-5329-41AB-9FC4-145FD36905C6" Scope="perUser">
-    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="더 새로운 버전의 찰칵이 이미 설치되어 있어요." />
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="더 새로운 버전의 찰칵이 이미 설치되어 있어요." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="none" />
     <Icon Id="AppIcon" SourceFile="Assets\chalkak.ico" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon" />

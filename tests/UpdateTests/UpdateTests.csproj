@@ -13,5 +13,8 @@
     <Compile Include="..\..\UpdateInstaller.cs" Link="UpdateInstaller.cs" />
     <Compile Include="..\..\StartupRegistration.cs" Link="StartupRegistration.cs" />
     <Compile Include="..\..\UpdatePanel.cs" Link="UpdatePanel.cs" />
+    <Compile Include="..\..\ToastLogic.cs" Link="ToastLogic.cs" />
+    <!-- Read by the test that checks how the MSI upgrades. -->
+    <None Include="..\..\installer\Chalkak.wxs" Link="Chalkak.wxs" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

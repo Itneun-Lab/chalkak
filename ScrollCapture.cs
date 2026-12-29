@@ -14,7 +14,7 @@ internal interface IScrollSurface
     bool Interrupted { get; }
 }
 
-internal enum ScrollEnd { Bottom, Limit, Stopped, Lost, Static, Timeout, Narrow }
+internal enum ScrollEnd { Bottom, Limit, Stopped, Lost, Static, Timeout, Narrow, Unreadable, Low }
 
 /// <summary>Waits in milliseconds: before the first look, between looks, how long a page may take to start moving,
 /// the longest wait for one step and the whole capture.</summary>
@@ -27,21 +27,27 @@ internal static class ScrollCapture
     public const int Notch = 120;
     /// <summary>Narrower areas leave too few columns to tell a scroll from a moving scrollbar thumb.</summary>
     public const int MinimumWidth = 100;
+    /// <summary>
+    /// Below this height one notch of the wheel can move further than the area is tall, leaving no overlap to stitch by:
+    /// a notch is 100px or more in a browser, and grows with the display scale.
+    /// </summary>
+    public const int AdvisedHeight = 300;
 
     public static async Task<(Bitmap Image, ScrollEnd End)> RunAsync(IScrollSurface surface, bool fromTop, Action<int>? progress = null,
         ScrollTiming? timing = null, int maximumHeight = MaximumHeight)
     {
         timing ??= new ScrollTiming();
         var clock = Stopwatch.StartNew();
-        Bitmap first = await surface.GrabAsync();
+        Bitmap first = await GrabAsync(surface, timing);
         if (first.Width < MinimumWidth)
             return (first, ScrollEnd.Narrow);
         using var stitcher = new ScrollStitcher(maximumHeight);
+        bool unreadable = false;
         try
         {
             var firstSignature = new FrameSignature(first);
             if (fromTop && !surface.Interrupted)
-                (first, firstSignature) = await ScrollToTopAsync(surface, first, firstSignature, timing, clock);
+                (first, firstSignature, unreadable) = await ScrollToTopAsync(surface, first, firstSignature, timing, clock);
             stitcher.Add(first, firstSignature);
         }
         catch
@@ -51,6 +57,8 @@ internal static class ScrollCapture
             throw;
         }
         progress?.Invoke(stitcher.Height);
+        if (unreadable)
+            return (stitcher.Compose(), ScrollEnd.Unreadable);
 
         ScrollEnd end;
         int delta = Notch;
@@ -60,6 +68,7 @@ internal static class ScrollCapture
         bool lostOnce = false;
         bool scrollNext = true;
         bool nudged = false;
+        bool replaced = false;
         while (true)
         {
             if (surface.Interrupted) { end = ScrollEnd.Stopped; break; }
@@ -73,7 +82,15 @@ internal static class ScrollCapture
                 surface.Scroll(amount);
                 pending += amount;
             }
-            var (frame, signature) = await SettleAsync(surface, stitcher.LastSignature!, timing);
+            Bitmap frame;
+            FrameSignature signature;
+            try { (frame, signature) = await SettleAsync(surface, stitcher.LastSignature!, timing); }
+            catch (Exception ex) when (ex is ExternalException or ArgumentException)
+            {
+                // Keep what has been stitched so far.
+                end = ScrollEnd.Unreadable;
+                break;
+            }
             if (surface.Interrupted)
             {
                 frame.Dispose();
@@ -111,6 +128,7 @@ internal static class ScrollCapture
             }
 
             frame.Dispose();
+            replaced |= signature.Replaced(stitcher.LastSignature!) > .5;
             if (step == StitchStep.Unchanged)
             {
                 // Look once more without scrolling (the page may start late), then nudge it again, then call it the end.
@@ -129,7 +147,23 @@ internal static class ScrollCapture
 
         if (end == ScrollEnd.Bottom && stitcher.Frames == 1)
             end = ScrollEnd.Static;
+        // Nothing could be stitched to the first frame although the content changed: in a low area the wheel jumped past it.
+        // Text lines can land on the same rows after such a jump, which reads as a page that did not move.
+        if (end is ScrollEnd.Lost or ScrollEnd.Static && replaced && stitcher.Frames == 1 &&
+            stitcher.LastSignature!.Height < AdvisedHeight)
+            end = ScrollEnd.Low;
         return (stitcher.Compose(), end);
+    }
+
+    /// <summary>Reads the area, trying once more when the screen cannot be read.</summary>
+    private static async Task<Bitmap> GrabAsync(IScrollSurface surface, ScrollTiming timing)
+    {
+        try { return await surface.GrabAsync(); }
+        catch (Exception ex) when (ex is ExternalException or ArgumentException)
+        {
+            await Task.Delay(timing.Poll);
+            return await surface.GrabAsync();
+        }
     }
 
     /// <summary>The wheel distance that should move about 60% of the scrolling band, so consecutive frames overlap well.</summary>
@@ -155,7 +189,7 @@ internal static class ScrollCapture
         {
             while (true)
             {
-                Bitmap frame = await surface.GrabAsync();
+                Bitmap frame = await GrabAsync(surface, timing);
                 FrameSignature signature;
                 try { signature = new FrameSignature(frame); }
                 catch
@@ -182,7 +216,7 @@ internal static class ScrollCapture
         }
     }
 
-    private static async Task<(Bitmap, FrameSignature)> ScrollToTopAsync(IScrollSurface surface, Bitmap frame, FrameSignature signature,
+    private static async Task<(Bitmap, FrameSignature, bool Unreadable)> ScrollToTopAsync(IScrollSurface surface, Bitmap frame, FrameSignature signature,
         ScrollTiming timing, Stopwatch clock)
     {
         int still = 0;
@@ -194,6 +228,11 @@ internal static class ScrollCapture
             Bitmap next;
             FrameSignature nextSignature;
             try { (next, nextSignature) = await SettleAsync(surface, signature, timing); }
+            catch (Exception ex) when (ex is ExternalException or ArgumentException)
+            {
+                // Keep the frame in hand; the capture ends with it.
+                return (frame, signature, true);
+            }
             catch
             {
                 frame.Dispose();
@@ -218,7 +257,7 @@ internal static class ScrollCapture
             else
                 still = 0;
         }
-        return (frame, signature);
+        return (frame, signature, false);
     }
 
     public static string? Describe(ScrollEnd end) => end switch
@@ -229,6 +268,8 @@ internal static class ScrollCapture
         ScrollEnd.Static => "스크롤되지 않아 보이는 부분만 담았어요",
         ScrollEnd.Timeout => $"시간 제한({new ScrollTiming().Budget / 60_000}분)에 닿아 거기까지 담았어요",
         ScrollEnd.Narrow => $"영역이 좁아 보이는 부분만 담았어요. 너비 {MinimumWidth}px 이상을 골라 주세요",
+        ScrollEnd.Unreadable => "화면을 읽지 못해 여기까지 캡처했어요",
+        ScrollEnd.Low => "영역이 낮아 이어 붙이지 못했어요. 영역을 더 높게 잡아 주세요",
         _ => null
     };
 }

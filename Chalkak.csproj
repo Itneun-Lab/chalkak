@@ -11,7 +11,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>Chalkak</AssemblyName>
     <Product>찰칵 (chalkak)</Product>
-    <Version>1.4.0</Version>
+    <Version>1.5.0</Version>
     <Company>Itneun Lab</Company>
     <Copyright>Copyright 2026 Itneun Lab. Licensed under the MIT License.</Copyright>
     <ApplicationIcon>Assets/chalkak.ico</ApplicationIcon>

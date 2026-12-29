@@ -60,10 +60,14 @@ internal sealed class UpdateProgress : Form
         panel.FormClosed += (_, _) =>
         {
             if (current == panel)
+            {
                 current = null;
+                UpdatePanel.Anchor = null;
+            }
             panel.Dispose();
         };
         Rectangle work = Screen.FromPoint(Cursor.Position).WorkingArea;
+        UpdatePanel.Anchor = UpdatePanel.AnchorFor(work);
         // Inside this monitor's working area, so the window takes this monitor's scale and not a neighbour's.
         panel.Location = new Point(Math.Max(work.Left, work.Right - UpdatePanel.Width * 2), Math.Max(work.Top, work.Bottom - UpdatePanel.Height * 2));
         panel.Show();
@@ -100,6 +104,7 @@ internal sealed class UpdateProgress : Form
         if (current is { IsDisposed: false } panel)
             panel.Close();
         current = null;
+        UpdatePanel.Anchor = null;
     }
 
     /// <summary>The panel's top edge while it is up on the monitor with <paramref name="work"/>, so a notification there can sit above it.</summary>

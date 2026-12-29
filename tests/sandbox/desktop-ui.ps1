@@ -118,6 +118,12 @@ function Close-ToTray($window) {
     Start-Sleep -Milliseconds 250
 }
 
+function Show-Setting($window, [string]$name, [string]$type) {
+    # Settings below the first screen have to be scrolled into view before a click can reach them; focusing does that.
+    (Find-Element -Root $window -Name $name -ControlType $type).SetFocus()
+    Start-Sleep -Milliseconds 200
+}
+
 function Choose-Combo($window, [string]$name, [int]$index) {
     $choice = Find-Element -Root $window -Name $name -ControlType ComboBox
     Click-Element $choice
@@ -233,7 +239,7 @@ Assert-True 'Settings opens inside the main window' ($null -ne $copyOption -and 
 $toggle = $copyOption.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
 if ($toggle.Current.ToggleState -eq 'On') { Click-Element $copyOption }
 Set-CaptureToggle $mainWindow '전체 화면 캡처 후 스크린샷 편집기 열기' $false
-Set-CaptureToggle $mainWindow '전체 화면 PNG와 GIF를 자동 저장' $false
+Set-CaptureToggle $mainWindow '전체 화면 캡처와 GIF를 자동 저장' $false
 Click-Element (Find-Element -Root $mainWindow -Name '적용' -ControlType Button)
 Assert-True 'Applying settings shows confirmation in the main window' ($null -ne (Find-Element -Root $mainWindow -Name '설정을 저장했어요')) | Out-Null
 Save-Screenshot 'settings' -Window $mainWindow | Out-Null
@@ -452,7 +458,7 @@ $mainWindow = Wait-ChalkakWindow $title
 Click-Element (Find-Element -Root $mainWindow -Name '설정' -ControlType Button)
 Set-CaptureToggle $mainWindow '전체 화면 캡처 후 스크린샷 편집기 열기' $false
 Set-CaptureToggle $mainWindow '전체 화면 캡처를 클립보드에 복사' $false
-Set-CaptureToggle $mainWindow '전체 화면 PNG와 GIF를 자동 저장' $true
+Set-CaptureToggle $mainWindow '전체 화면 캡처와 GIF를 자동 저장' $true
 Click-Element (Find-Element -Root $mainWindow -Name '적용' -ControlType Button)
 Click-Element (Find-Element -Root $mainWindow -Name '캡처' -ControlType Button)
 Click-Element (Find-Element -Root $mainWindow -Name '캡처 시작' -ControlType Button)
@@ -568,7 +574,8 @@ if ($clipboardImage) { $clipboardImage.Dispose() }
 
 Click-Element (Find-Element -Root $mainWindow -Name '설정' -ControlType Button)
 Set-CaptureToggle $mainWindow '전체 화면 캡처 후 스크린샷 편집기 열기' $false
-Set-CaptureToggle $mainWindow '전체 화면 PNG와 GIF를 자동 저장' $false
+Set-CaptureToggle $mainWindow '전체 화면 캡처와 GIF를 자동 저장' $false
+Show-Setting $mainWindow '창을 닫을 때' ComboBox
 Choose-Combo $mainWindow '창을 닫을 때' 0
 Click-Element (Find-Element -Root $mainWindow -Name '적용' -ControlType Button)
 Close-ToTray $mainWindow
@@ -582,6 +589,7 @@ try {
     $mainWindow = Wait-ChalkakWindow $title
     Set-Foreground $mainWindow
     Click-Element (Find-Element -Root $mainWindow -Name '설정' -ControlType Button)
+    Show-Setting $mainWindow '폴더 열기' Button
     Click-Element (Find-Element -Root $mainWindow -Name '폴더 열기' -ControlType Button)
     $folderExplorer = $null
     $deadline = (Get-Date).AddSeconds(8)

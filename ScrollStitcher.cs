@@ -73,6 +73,22 @@ internal sealed class FrameSignature
         return hashes.Length == 0 ? 1 : (double)same / hashes.Length;
     }
 
+    /// <summary>The share of blocks with detail in either frame that differ, from 0 to 1: near 1 once the content has moved.</summary>
+    public double Replaced(FrameSignature other)
+    {
+        if (other.Width != Width || other.Height != Height)
+            return 1;
+        int compared = 0, different = 0;
+        for (int i = 0; i < hashes.Length; i++)
+            if (detailed[i] || other.detailed[i])
+            {
+                compared++;
+                if (hashes[i] != other.hashes[i])
+                    different++;
+            }
+        return compared == 0 ? 0 : (double)different / compared;
+    }
+
     private int RowDifference(int row, FrameSignature other, int otherRow)
     {
         int different = 0, a = row * Blocks, b = otherRow * Blocks;
@@ -252,15 +268,18 @@ internal sealed class FrameSignature
     {
         // Detail on exactly the same rows of both frames is content that stayed put while something on it changed (a video,
         // an animation, a rotating banner), not a scroll across blank rows: that would have moved the detail.
-        bool anyDetail = false, samePlaces = true;
+        bool anyDetail = false, samePlaces = true, everyRow = true;
         for (int i = 0; i < band && samePlaces; i++)
         {
             bool a = before.detailedPerRow[top + i] > 0, b = after.detailedPerRow[top + i] > 0;
             anyDetail |= a || b;
             samePlaces = a == b;
+            everyRow &= a && b;
         }
+        // With detail on every row there is no blank row to tell content that stayed put from a jump past the overlap. Call
+        // that lost when the change covers most of the area; a smaller part, such as a banner between still rows, stayed put.
         if (anyDetail && samePlaces)
-            return new ScrollMatch(0, 0, band, 0);
+            return everyRow && band * 3 >= before.Height * 2 ? null : new ScrollMatch(0, 0, band, 0);
         int lastBefore = -1;
         for (int i = band - 1; i >= 0; i--)
             if (before.detailedPerRow[top + i] > 0) { lastBefore = i; break; }

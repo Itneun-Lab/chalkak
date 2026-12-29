@@ -8,6 +8,8 @@ internal sealed class SettingsPage : Panel
     private readonly CapturePreferences settings;
     private readonly ComboBox closeBehavior;
     private readonly Label updateStatus;
+    private readonly ComboBox nameStyle;
+    private readonly Label nameExample;
 
     public SettingsPage(CapturePreferences settings, Func<bool> save, Func<bool> startupEnabled, Func<bool, bool> setStartup,
         Func<Task<string>> checkUpdate)
@@ -24,10 +26,14 @@ internal sealed class SettingsPage : Panel
         stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
         var clipboard = Option("전체 화면 캡처를 클립보드에 복사", settings.CopyScreenshot, "캡처 결과를 바로 다른 앱에 붙여넣을 수 있어요.");
-        var autosave = Option("전체 화면 PNG와 GIF를 자동 저장", settings.AutoSave, "녹화한 GIF도 저장 폴더에 날짜·시간 이름으로 저장해요.");
+        var autosave = Option("전체 화면 캡처와 GIF를 자동 저장", settings.AutoSave, "녹화한 GIF도 저장 폴더에 날짜·시간 이름으로 저장해요.");
         var preview = Option("전체 화면 캡처 후 스크린샷 편집기 열기", settings.ShowScreenshotResult, "주석을 단 뒤 완료하면 위의 동작을 이어서 해요.");
         stack.Controls.Add(Ui.Overline("전체 화면 캡처 후"));
         stack.Controls.Add(Group(clipboard, autosave, preview));
+
+        var regionSave = Option("복사할 때 저장 폴더에도 저장", settings.AutoSaveRegion, "영역·창 캡처를 복사하면 저장 폴더에도 날짜·시간 이름으로 저장해요.");
+        stack.Controls.Add(Ui.Overline("영역 캡처 후", new Padding(2, 18, 0, 6)));
+        stack.Controls.Add(Group(regionSave));
 
         var toast = Option("복사한 뒤 미리보기 알림 표시", settings.ShowCopyToast, "편집·저장·고정 버튼이 있는 작은 알림을 잠시 보여줘요.");
         var session = Option("복사하거나 고정한 캡처를 이번 실행 동안만 최근 결과에 표시", settings.RememberSessionResults, "저장하지 않은 캡처도 모아 줘요. 앱을 종료하면 목록에서 사라져요.");
@@ -51,6 +57,24 @@ internal sealed class SettingsPage : Panel
         folderRow.Controls.Add(openFolder, 2, 0);
         var folderHint = Ui.Text("자동 저장한 파일과 최근 결과를 이 폴더에서 찾아요.", Appearance.CaptionFont, Appearance.Muted, new Padding(0, 2, 0, 6));
         stack.Controls.Add(Group(folderRow, folderHint));
+
+        // The items follow the order of FileNameStyle, SaveFormat and CapturePreferences.JpegQualities.
+        nameStyle = Appearance.Choice("파일 이름", 170);
+        nameStyle.Items.AddRange(["chalkak-날짜-시간", "찰칵 날짜 시간", "날짜_시간"]);
+        nameExample = Ui.Text("", Appearance.CaptionFont, Appearance.Muted, new Padding(0, 0, 10, 0));
+        nameStyle.SelectedIndex = Enum.IsDefined(settings.FileNameStyle) ? (int)settings.FileNameStyle : 0;
+        ShowNameExample();
+        var saveFormat = Appearance.Choice("기본 형식", 170);
+        saveFormat.Items.AddRange(["PNG", "JPEG"]);
+        saveFormat.SelectedIndex = Enum.IsDefined(settings.SaveFormat) ? (int)settings.SaveFormat : 0;
+        var jpegQuality = Appearance.Choice("JPEG 품질", 170);
+        jpegQuality.Items.AddRange(["최고 (100)", "높음 (92)", "보통 (85)", "낮음 (70)"]);
+        jpegQuality.SelectedIndex = Math.Max(0, Array.IndexOf(CapturePreferences.JpegQualities, settings.JpegQuality));
+        var formatHint = Ui.Text("같은 이름이 있으면 (2)처럼 번호를 붙여요. GIF는 파일 이름 규칙만 따라요.",
+            Appearance.CaptionFont, Appearance.Muted, new Padding(0, 2, 0, 6));
+        stack.Controls.Add(Ui.Overline("파일 형식", new Padding(2, 18, 0, 6)));
+        stack.Controls.Add(Group(ChoiceRow("파일 이름", nameStyle, nameExample), ChoiceRow("기본 형식", saveFormat),
+            ChoiceRow("JPEG 품질", jpegQuality), formatHint));
 
         bool startupOn = startupEnabled();
         var startup = Option("Windows 시작 시 자동 실행", startupOn, "로그인하면 알림 영역에서 조용히 시작해요.");
@@ -137,15 +161,20 @@ internal sealed class SettingsPage : Panel
         };
         apply.Click += (_, _) =>
         {
-            var previous = (settings.CopyScreenshot, settings.AutoSave, settings.ShowScreenshotResult, settings.SaveFolder, settings.CloseBehavior, settings.RememberSessionResults, settings.ShowCopyToast);
-            (settings.CopyScreenshot, settings.AutoSave, settings.ShowScreenshotResult, settings.SaveFolder, settings.CloseBehavior, settings.RememberSessionResults, settings.ShowCopyToast) =
-                (clipboard.Checked, autosave.Checked, preview.Checked, folder.Path, (CloseBehavior)Math.Max(0, closeBehavior.SelectedIndex), session.Checked, toast.Checked);
+            var previous = (settings.CopyScreenshot, settings.AutoSave, settings.ShowScreenshotResult, settings.SaveFolder, settings.CloseBehavior, settings.RememberSessionResults, settings.ShowCopyToast,
+                settings.AutoSaveRegion, settings.FileNameStyle, settings.SaveFormat, settings.JpegQuality);
+            (settings.CopyScreenshot, settings.AutoSave, settings.ShowScreenshotResult, settings.SaveFolder, settings.CloseBehavior, settings.RememberSessionResults, settings.ShowCopyToast,
+                settings.AutoSaveRegion, settings.FileNameStyle, settings.SaveFormat, settings.JpegQuality) =
+                (clipboard.Checked, autosave.Checked, preview.Checked, folder.Path, (CloseBehavior)Math.Max(0, closeBehavior.SelectedIndex), session.Checked, toast.Checked,
+                regionSave.Checked, (FileNameStyle)Math.Max(0, nameStyle.SelectedIndex), (SaveFormat)Math.Max(0, saveFormat.SelectedIndex),
+                CapturePreferences.JpegQualities[Math.Max(0, jpegQuality.SelectedIndex)]);
             var previousMode = settings.UpdateMode;
             settings.UpdateMode = (UpdateMode)Math.Max(0, updateMode.SelectedIndex);
             bool saved = save();
             if (!saved)
             {
-                (settings.CopyScreenshot, settings.AutoSave, settings.ShowScreenshotResult, settings.SaveFolder, settings.CloseBehavior, settings.RememberSessionResults, settings.ShowCopyToast) = previous;
+                (settings.CopyScreenshot, settings.AutoSave, settings.ShowScreenshotResult, settings.SaveFolder, settings.CloseBehavior, settings.RememberSessionResults, settings.ShowCopyToast,
+                    settings.AutoSaveRegion, settings.FileNameStyle, settings.SaveFormat, settings.JpegQuality) = previous;
                 settings.UpdateMode = previousMode;
             }
             bool startupApplied = true;
@@ -159,8 +188,12 @@ internal sealed class SettingsPage : Panel
             }
             ShowStatus(!saved ? "설정을 저장할 수 없어요" : !startupApplied ? "자동 실행을 바꿀 수 없어요" : "설정을 저장했어요", error: !saved || !startupApplied);
         };
-        foreach (CheckBox option in new[] { clipboard, autosave, preview, session, toast, startup })
+        foreach (CheckBox option in new[] { clipboard, autosave, preview, regionSave, session, toast, startup })
             option.CheckedChanged += (_, _) => status.Text = string.Empty;
+        foreach (ComboBox choice in new[] { nameStyle, saveFormat, jpegQuality })
+            choice.SelectedIndexChanged += (_, _) => status.Text = string.Empty;
+        nameStyle.SelectedIndexChanged += (_, _) => ShowNameExample();
+        VisibleChanged += (_, _) => ShowNameExample();
         folder.PathChanged += (_, _) => status.Text = string.Empty;
         closeBehavior.SelectedIndexChanged += (_, _) => status.Text = string.Empty;
         updateMode.SelectedIndexChanged += (_, _) => status.Text = string.Empty;
@@ -192,6 +225,10 @@ internal sealed class SettingsPage : Panel
         updateStatus.Text = version is null ? LastChecked() : $"새 버전이 있어요 ({version}).";
     }
 
+    /// <summary>The name a capture taken now would get under the chosen rule.</summary>
+    private void ShowNameExample() =>
+        nameExample.Text = "예: " + FileNaming.Stem((FileNameStyle)Math.Max(0, nameStyle.SelectedIndex), DateTime.Now);
+
     private string LastChecked() => settings.LastUpdateCheck is DateTime last
         ? $"마지막 확인: {last:yyyy-MM-dd HH:mm}"
         : "아직 확인하지 않았어요";
@@ -202,6 +239,27 @@ internal sealed class SettingsPage : Panel
     {
         Anchor = AnchorStyles.Left | AnchorStyles.Right, Height = 54, Margin = Padding.Empty
     };
+
+    /// <summary>A label on the left and a list on the right, with an optional note just before the list.</summary>
+    private static TableLayoutPanel ChoiceRow(string text, ComboBox choice, Label? note = null)
+    {
+        var label = Ui.Text(text, Appearance.UiFont(9f), Appearance.Foreground);
+        label.Anchor = AnchorStyles.Left;
+        choice.Anchor = AnchorStyles.Right;
+        choice.Margin = Padding.Empty;
+        var row = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, Margin = new Padding(0, 8, 0, 8), BackColor = Appearance.Card };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        row.Controls.Add(label, 0, 0);
+        if (note is not null)
+        {
+            note.Anchor = AnchorStyles.Right;
+            row.Controls.Add(note, 1, 0);
+        }
+        row.Controls.Add(choice, 2, 0);
+        return row;
+    }
 
     private static CardTable Group(params Control[] rows)
     {

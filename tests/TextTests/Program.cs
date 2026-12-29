@@ -38,6 +38,19 @@ Check("none installed", TextRecognition.ChooseLanguage("ko", "ko", []) is null);
 Check("lines joined", TextRecognition.JoinLines(["첫 줄", "둘째 줄"]) == "첫 줄\r\n둘째 줄");
 Check("blank lines dropped", TextRecognition.JoinLines([" a ", "", "  ", "b"]) == "a\r\nb");
 Check("no lines", TextRecognition.JoinLines([]) == "");
+
+// Japanese and Chinese: the engine puts a space between characters
+Check("japanese spaces removed", TextRecognition.JoinLines(["今 日 は 晴 れ"], "ja") == "今日は晴れ");
+Check("latin on the left keeps its space", TextRecognition.JoinLines(["Windows の 設定"], "ja") == "Windows の設定");
+Check("latin keeps its space", TextRecognition.JoinLines(["Windows の 設 定"], "ja") == "Windows の設定");
+Check("chinese punctuation joined", TextRecognition.JoinLines(["你 好 ， 世 界 。"], "zh-Hans-CN") == "你好，世界。");
+Check("katakana and brackets joined", TextRecognition.JoinLines(["「 デ ー タ 」"], "ja-JP") == "「データ」");
+Check("rare han joined", TextRecognition.JoinLines(["\U00020BB7 野 家"], "JA") == "\U00020BB7野家");
+Check("digits keep their spaces", TextRecognition.JoinLines(["第 3 章"], "ja") == "第 3 章");
+Check("japanese lines still split", TextRecognition.JoinLines([" 晴 れ ", "", "曇 り"], "ja") == "晴れ\r\n曇り");
+Check("korean unchanged", TextRecognition.JoinLines(["오늘 은 맑음"], "ko") == "오늘 은 맑음");
+Check("hanja in korean unchanged", TextRecognition.JoinLines(["大 韓"], "ko-KR") == "大 韓");
+Check("english unchanged", TextRecognition.JoinLines(["a b c"], "en-US") == "a b c");
 Check("describe one line", TextRecognition.Describe("hello") == "hello");
 Check("describe lines", TextRecognition.Describe("a\r\nb\r\nc") == "a · 3줄");
 Check("describe long line", TextRecognition.Describe(new string('가', 50)) == new string('가', 40) + "…");

@@ -7,7 +7,7 @@ internal enum EditorIcon
     Rectangle, Ellipse, Arrow, Text, Pen, Mosaic, Select, Crop, Number, EditText, Delete, Undo, Redo, Save, Pin,
     Line, Highlight, Copy, Close, Check, Plus, Minus, Fit, Region, FullScreen, Record, Stop, Timer, Clipboard,
     Folder, History, Settings, Keyboard, Image, OpenExternal, More, Cursor, Monitor, ChevronDown, Info, Opacity, Window, Scroll, Repeat,
-    Erase, Sample
+    Erase, Sample, Blur
 }
 
 /// <summary>Line icons drawn on a 20 × 20 grid so they stay sharp at any DPI.</summary>
@@ -271,6 +271,18 @@ internal static class EditorIcons
                 graphics.FillEllipse(brush, 11.8f, 2.2f, 6, 6);
                 Line(new(10, 6), new(14, 10));
                 Line(new(11, 7), new(4.5f, 13.5f), new(3.5f, 16.5f), new(6.5f, 15.5f), new(13, 9));
+                break;
+            case EditorIcon.Blur:
+                // A water drop with a soft lower part.
+                using (var drop = new GraphicsPath())
+                using (var soft = new SolidBrush(Color.FromArgb(110, color)))
+                {
+                    drop.AddArc(4.5f, 6.5f, 11, 11, -35, 250);
+                    drop.AddLine(5.5f, 8.85f, 10, 2.5f);
+                    drop.CloseFigure();
+                    graphics.FillPie(soft, 4.5f, 6.5f, 11, 11, 0, 180);
+                    graphics.DrawPath(pen, drop);
+                }
                 break;
         }
         graphics.Restore(state);

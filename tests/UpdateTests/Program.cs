@@ -3,6 +3,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Xml.Linq;
 using Chalkak;
 
 int failed = 0, passed = 0;
@@ -92,6 +93,64 @@ using (var doc = JsonDocument.Parse("[" + Release("v1.3.2-rc.1", pre: true) + ",
 using (var doc = JsonDocument.Parse("[" + Release("v1.3.2") + "]"))
     Check("rc install moves to final", UpdateChecker.Choose(doc.RootElement, "1.3.2-rc.1+abc", true)?.Tag == "v1.3.2");
 
+// A release with more than one installer: only one with its checksum beside it can be installed.
+string Assets(string tag, params string[] names) => JsonSerializer.Serialize(new
+{
+    tag_name = tag,
+    assets = names.Select(name => new { name, browser_download_url = $"https://example.test/dl/{name}" }).ToArray()
+});
+string? Installer(string release)
+{
+    using var doc = JsonDocument.Parse(release);
+    return UpdateChecker.Choose(doc.RootElement, "1.4.0", true)?.InstallerName;
+}
+Check("second installer is used when the first has no checksum", Installer(Assets("v1.5.0",
+    "Chalkak-Setup-1.5.0-arm64.msi", "Chalkak-Setup-1.5.0.msi", "Chalkak-Setup-1.5.0.msi.sha256")) == "Chalkak-Setup-1.5.0.msi");
+Check("two installers without a checksum are ignored", Installer(Assets("v1.5.0",
+    "Chalkak-Setup-1.5.0-arm64.msi", "Chalkak-Setup-1.5.0.msi")) is null);
+Check("several pairs: the one named after the tag", Installer(Assets("v1.5.0",
+    "Chalkak-Setup-1.5.0-arm64.msi", "Chalkak-Setup-1.5.0-arm64.msi.sha256",
+    "Chalkak-Setup-1.5.0.msi", "Chalkak-Setup-1.5.0.msi.sha256")) == "Chalkak-Setup-1.5.0.msi");
+Check("several pairs: the pre-release label counts", Installer(Assets("v1.5.0-rc.2",
+    "Chalkak-Setup-1.5.0-rc.1.msi", "Chalkak-Setup-1.5.0-rc.1.msi.sha256",
+    "Chalkak-Setup-1.5.0-rc.2.msi", "Chalkak-Setup-1.5.0-rc.2.msi.sha256")) == "Chalkak-Setup-1.5.0-rc.2.msi");
+
+// Whether the last update took
+var target = new Version(1, 3, 2);
+Check("rc: a failed exit code is not a success", !UpdateInstaller.Succeeded(1603, target, "1.3.2-rc.1+abc"));
+Check("rc: nor are the helper's own failures", !new[] { UpdateInstaller.StillRunning, UpdateInstaller.ChangedInstaller, UpdateInstaller.HelperFailed, 1618 }
+    .Any(code => UpdateInstaller.Succeeded(code, target, "1.3.2-rc.1+abc")));
+Check("rc: installer success codes count", new[] { 0, 1641 }.All(code => UpdateInstaller.Succeeded(code, target, "1.3.2-rc.2")));
+Check("rc: waiting for a restart is not done yet", !UpdateInstaller.Succeeded(3010, target, "1.3.2-rc.2"));
+Check("installed by hand after a failure counts", UpdateInstaller.Succeeded(1603, target, "1.3.2+abc") &&
+    UpdateInstaller.Succeeded(1603, target, "1.4.0") && UpdateInstaller.Succeeded(1603, target, "1.3.3-rc.1"));
+Check("an older version running is a failure whatever the code", !UpdateInstaller.Succeeded(0, target, "1.3.1+abc"));
+
+// The MSI removes the old version inside the install transaction, so a failed upgrade brings it back.
+XNamespace wix = "http://wixtoolset.org/schemas/v4/wxs";
+XElement upgrade = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Chalkak.wxs")).Descendants(wix + "MajorUpgrade").Single();
+Check("upgrade is rolled back with the install", (string?)upgrade.Attribute("Schedule") == "afterInstallInitialize" &&
+    (string?)upgrade.Attribute("AllowSameVersionUpgrades") == "yes" && upgrade.Attribute("DowngradeErrorMessage") is not null);
+
+// Where a notification waits before it is shown: inside the target monitor, or it takes a neighbour's scale.
+Rectangle[] monitors = [new(0, 0, 1920, 1040), new(-2560, -200, 2560, 1400), new(1920, 0, 3840, 2100), new(0, 0, 640, 440)];
+Check("toast starts inside the work area", monitors.All(work =>
+    ToastPlacement.BeforeShow(work) is var at && work.Contains(at) && at.X > work.Left && at.Y > work.Top &&
+    at.X < work.Left + work.Width / 2 && at.Y < work.Top + work.Height / 2));
+
+// Notices the person did not ask for wait their turn: while another is on screen, or while Chalkak is busy.
+var queue = new ToastQueue<string>();
+queue.Add("새 버전", "new");
+Check("notice waits while blocked", queue.Take(blocked: true) is null && queue.Take(blocked: true) is null && !queue.IsEmpty);
+Check("notice comes once the block ends", queue.Take(blocked: false) == "new" && queue.IsEmpty && queue.Take(blocked: false) is null);
+queue.Add("단축키", "hotkey");
+queue.Add("업데이트", "result");
+queue.Add("단축키", "hotkey again");
+Check("notices come in order, one title once with its latest text",
+    queue.Take(false) == "hotkey again" && queue.Take(false) == "result" && queue.Take(false) is null);
+queue.Add("단축키", "later");
+Check("a title can wait again after it was shown", queue.Take(false) == "later");
+
 // Downloads
 string folder = Path.Combine(Path.GetTempPath(), "chalkak update tests " + Guid.NewGuid().ToString("N")[..6] + " it's");
 var release = new UpdateRelease(new Version(1, 3, 2), "v1.3.2", "Chalkak-Setup-1.3.2.msi",
@@ -165,6 +224,43 @@ Check("helper without panel has no panel code", !UpdateInstaller.Script(1234, ne
 Check("elapsed time text", UpdatePanel.Elapsed(TimeSpan.FromSeconds(12.7)) == "12초" && UpdatePanel.Elapsed(TimeSpan.FromSeconds(65)) == "1분 5초");
 Check("odd paths survive quoting", literals.Contains($"\"{odd}\"") && literals.Contains(@"C:\Users\A B’s o'k\Programs\Chalkak\Chalkak.exe"));
 
+// The install panel goes to the monitor the download panel used, not to wherever the pointer is by then.
+var work = new Rectangle(-1920, 0, 1920, 1040);
+Check("panel anchor is the centre of its work area", UpdatePanel.AnchorFor(work) == new Point(-960, 520));
+var sample = new UpdatePackage(odd, msiHash, new Version(1, 3, 2));
+UpdatePanel.Anchor = new Point(-960, 520);
+string anchored = UpdateInstaller.HelperScript(sample, relaunch: false, tray: false);
+UpdatePanel.Anchor = null;
+string unanchored = UpdateInstaller.HelperScript(sample, relaunch: false, tray: false);
+Check("helper gets the download panel's monitor", anchored.Contains("$true, [int[]]@(-960, 520))"));
+Check("helper without a panel keeps to the pointer", unanchored.Contains("$true, $null)"));
+PowerShellLiterals(anchored, out int anchoredErrors);
+Check("anchored helper parses", anchoredErrors == 0);
+Check("install panel takes what the script passes", PanelAccepts(UpdateInstaller.WindowSource));
+
+// The command line has a 32,767 character limit, and the script travels in it.
+string sampleCode = string.Join("\n",
+    "$a = 1", "  # a PowerShell comment", "", "  Write-Output '# text, not a comment'", "  Add-Type -TypeDefinition @'",
+    "    // a C# comment", "    /// <summary>doc</summary>", "    #region kept", "    string s = \"# not // a comment\";",
+    "      '@ not a closer'", "'@", "  if ($x) {", "  }");
+string compacted = string.Join("\n",
+    "$a = 1", "Write-Output '# text, not a comment'", "Add-Type -TypeDefinition @'",
+    "#region kept", "string s = \"# not // a comment\";", "      '@ not a closer'", "'@", "if ($x) {", "}");
+Check("compacting drops comments and indentation only", UpdateInstaller.Compact(sampleCode) == compacted);
+Check("compacting is the same with CRLF", UpdateInstaller.Compact(sampleCode.Replace("\n", "\r\n")) == compacted);
+string[] compactLiterals = PowerShellLiterals(UpdateInstaller.Compact(oddScript), out int compactErrors);
+Check("compact helper parses with its paths intact", compactErrors == 0 && compactLiterals.Contains($"\"{odd}\""));
+// A 60-character user name, and every path close to the 260-character limit.
+string LongPath(string file) => @"C:\Users\" + new string('가', 60) + @"\" + new string('d', 259 - 10 - 60 - 1 - file.Length - 1) + @"\" + file;
+UpdatePanel.Anchor = new Point(-32000, -32000);
+ProcessStartInfo longest = UpdateInstaller.StartInfo(UpdateInstaller.Script(int.MaxValue,
+    new UpdatePackage(LongPath("Chalkak-Setup-1.4.0.msi"), msiHash, new Version(1, 4, 0)), LongPath("result.txt"), LongPath("install.log"),
+    LongPath("Chalkak.exe"), tray: true, anchor: UpdatePanel.Anchor));
+UpdatePanel.Anchor = null;
+int commandLine = longest.FileName.Length + 2 + longest.ArgumentList.Sum(argument => argument.Length + 1);
+Console.WriteLine($"helper command line with long paths: {commandLine} of 32767");
+Check("helper command line leaves 20% spare", commandLine <= 32767 * 8 / 10);
+
 // Run the helper for real with a stand-in for msiexec. cmd.exe cannot write to paths with typographic quotes, so this folder avoids them.
 string run = Path.Combine(folder, "run A B o'k");
 Directory.CreateDirectory(run);
@@ -228,6 +324,22 @@ static async Task WaitFor(Func<bool> condition)
 {
     for (int i = 0; i < 50 && !condition(); i++)
         await Task.Delay(100);
+}
+
+// Compiles the panel in Windows PowerShell and looks for the Start the script calls, without showing a window.
+static bool PanelAccepts(string source)
+{
+    string file = Path.Combine(Path.GetTempPath(), $"chalkak-panel-{Guid.NewGuid():N}.cs");
+    File.WriteAllText(file, source, new UTF8Encoding(true));
+    string probe = "$ProgressPreference = 'SilentlyContinue'; Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition (Get-Content -Raw -Encoding UTF8 -LiteralPath '" +
+        file.Replace("'", "''") + "'); if ([ChalkakUpdateWindow].GetMethod('Start', [type[]]@([string[]], [bool], [int[]]))) { 'yes' }";
+    ProcessStartInfo info = UpdateInstaller.StartInfo(probe);
+    info.RedirectStandardOutput = true;
+    using var process = Process.Start(info)!;
+    string output = process.StandardOutput.ReadToEnd();
+    process.WaitForExit();
+    File.Delete(file);
+    return output.Trim() == "yes";
 }
 
 static string[] PowerShellLiterals(string script, out int errors)

@@ -2,6 +2,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
+using System.Text;
 using Windows.Graphics.Imaging;
 using Windows.Media.Ocr;
 using WinLanguage = Windows.Globalization.Language;
@@ -86,8 +87,42 @@ internal static class TextRecognition
 
     public static Size PaddedSize(Size scaled) => new(Math.Max(scaled.Width, MinimumSide), Math.Max(scaled.Height, MinimumSide));
 
-    public static string JoinLines(IEnumerable<string> lines) =>
-        string.Join("\r\n", lines.Select(line => line.Trim()).Where(line => line.Length > 0));
+    /// <summary>The recognized lines without blank ones; for Japanese and Chinese also without the spaces between their characters.</summary>
+    public static string JoinLines(IEnumerable<string> lines, string? languageTag = null)
+    {
+        bool unspaced = languageTag is not null && Primary(languageTag).ToLowerInvariant() is "ja" or "zh";
+        return string.Join("\r\n", lines.Select(line => line.Trim()).Where(line => line.Length > 0)
+            .Select(line => unspaced ? RemoveCjkSpaces(line) : line));
+    }
+
+    /// <summary>Removes the spaces that have a CJK character on both sides; the engine puts one between any two characters.</summary>
+    private static string RemoveCjkSpaces(string line)
+    {
+        var result = new StringBuilder(line.Length);
+        Rune previous = default;
+        int spaces = 0;
+        foreach (Rune rune in line.EnumerateRunes())
+        {
+            if (rune.Value == ' ')
+            {
+                spaces++;
+                continue;
+            }
+            if (spaces > 0 && !(IsCjk(previous) && IsCjk(rune)))
+                result.Append(' ', spaces);
+            spaces = 0;
+            result.Append(rune.ToString());
+            previous = rune;
+        }
+        return result.ToString();
+    }
+
+    /// <summary>Han, hiragana, katakana and full-width punctuation. Full-width letters and digits are not included.</summary>
+    private static bool IsCjk(Rune rune) => rune.Value is
+        (>= 0x3001 and <= 0x30FF) or     // CJK punctuation, hiragana, katakana
+        (>= 0x31F0 and <= 0x31FF) or     // katakana phonetic extensions
+        (>= 0x3400 and <= 0x4DBF) or (>= 0x4E00 and <= 0x9FFF) or (>= 0xF900 and <= 0xFAFF) or (>= 0x20000 and <= 0x3FFFF) or // Han
+        (>= 0xFF01 and <= 0xFF0F) or (>= 0xFF1A and <= 0xFF20) or (>= 0xFF3B and <= 0xFF40) or (>= 0xFF5B and <= 0xFF9F); // full-width punctuation, half-width katakana
 
     /// <summary>The first line shortened for a notification, with the line count when there are more.</summary>
     public static string Describe(string text, int limit = 40)
@@ -114,7 +149,7 @@ internal static class TextRecognition
         }
         using SoftwareBitmap bitmap = Prepare(source, maximum);
         OcrResult result = await engine.RecognizeAsync(bitmap);
-        return JoinLines(result.Lines.Select(line => line.Text));
+        return JoinLines(result.Lines.Select(line => line.Text), languageTag);
     }
 
     private static SoftwareBitmap Prepare(Bitmap source, int maximum)

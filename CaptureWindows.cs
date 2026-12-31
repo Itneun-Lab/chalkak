@@ -20,6 +20,10 @@ internal static class CaptureWindows
         return form.ShowDialog(owner);
     }
 
+    /// <summary>
+    /// Asks for a yes or no. The question may come long after the click that led to it (an update asks once its download is
+    /// done), so it must be seen even when Chalkak's own window is hidden or another program is in use.
+    /// </summary>
     public static bool Confirm(Form? owner, string title, string message, string confirm, bool danger = false)
     {
         using var form = CreateDialog("찰칵 · 확인");
@@ -30,7 +34,26 @@ internal static class CaptureWindows
         Compose(form, title, message, null, ok, cancel);
         form.AcceptButton = ok;
         form.CancelButton = cancel;
+        // Only in front, never forced into focus: Enter typed in another program must not answer the question.
+        if (Form.ActiveForm is null)
+            form.TopMost = true;
+        if (owner is not { Visible: true } || owner.WindowState == FormWindowState.Minimized)
+        {
+            owner = null;
+            StandAlone(form, Screen.FromPoint(Cursor.Position).WorkingArea);
+        }
         return form.ShowDialog(owner) == DialogResult.OK;
+    }
+
+    /// <summary>Shows a dialog without a window to belong to: centred in <paramref name="work"/>, in front, with a taskbar button.</summary>
+    private static void StandAlone(Form form, Rectangle work)
+    {
+        form.TopMost = true;
+        form.ShowInTaskbar = true;
+        form.StartPosition = FormStartPosition.Manual;
+        // Created inside the monitor so it takes that monitor's scale, then centred once its final size is known.
+        form.Location = new Point(work.Left + work.Width / 3, work.Top + work.Height / 3);
+        form.Load += (_, _) => form.Location = new Point(work.Left + (work.Width - form.Width) / 2, work.Top + (work.Height - form.Height) / 2);
     }
 
     /// <summary>A notice with a single button, for problems the person needs to read before going on.</summary>

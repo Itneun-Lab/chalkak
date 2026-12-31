@@ -157,6 +157,7 @@ var ui = new Thread(() =>
 ui.SetApartmentState(ApartmentState.STA);
 ui.Start();
 ui.Join();
+DialogTests.Run(Check);
 
 Console.WriteLine($"{passed} passed, {failed} failed");
 return failed == 0 ? 0 : 1;

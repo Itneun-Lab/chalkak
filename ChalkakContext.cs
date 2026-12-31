@@ -346,9 +346,13 @@ internal sealed class ChalkakContext : ApplicationContext
         busy = true;
         try
         {
-            if ((pins.Count > 0 || sessionResults.Count > 0) && !CaptureWindows.Confirm(home is { Visible: true } ? home : null,
-                    "업데이트하고 다시 시작할까요?", "고정한 캡처와 이번 실행에서 복사·고정한 최근 결과는 닫혀요. 저장한 파일은 그대로 남아요.", "업데이트"))
-                return;
+            if (pins.Count > 0 || sessionResults.Count > 0)
+            {
+                UpdateProgress.Waiting();
+                if (!CaptureWindows.Confirm(home, "업데이트하고 다시 시작할까요?",
+                        "고정한 캡처와 이번 실행에서 복사·고정한 최근 결과는 닫혀요. 저장한 파일은 그대로 남아요.", "업데이트"))
+                    return;
+            }
             bool tray = home is not { Visible: true };
             // Shown while the helper builds its own panel, which then takes the same place; see StartUpdate.
             UpdateProgress.Preparing(release.Version.ToString());

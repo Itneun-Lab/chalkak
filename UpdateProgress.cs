@@ -16,7 +16,8 @@ internal sealed class UpdateProgress : Form
     private readonly DateTime started = DateTime.Now;
     private readonly string version;
     private int percent;
-    private bool preparing;
+    /// <summary>What happens after the download; null while it still runs.</summary>
+    private string? stage;
     private bool framed;
 
     private UpdateProgress(string version)
@@ -38,6 +39,9 @@ internal sealed class UpdateProgress : Form
         ClientSize = new Size(UpdatePanel.Width, UpdatePanel.Height);
         clock.Tick += (_, _) => Invalidate();
     }
+
+    /// <summary>The text under the heading.</summary>
+    internal string Line => $"{version} {stage ?? $"받는 중 {percent}% · {UpdatePanel.Elapsed(DateTime.Now - started)}"}";
 
     protected override bool ShowWithoutActivation => true;
 
@@ -92,9 +96,20 @@ internal sealed class UpdateProgress : Form
     public static void Preparing(string version)
     {
         Begin(version);
+        Finish("설치를 준비해요");
+    }
+
+    /// <summary>
+    /// The download is done and a dialog asks whether to go on. Without this the panel would stay at its last percentage and
+    /// look stuck. Opens no panel: with nothing downloaded just now, the dialog answers the click by itself.
+    /// </summary>
+    public static void Waiting() => Finish("확인을 기다리고 있어요");
+
+    private static void Finish(string stage)
+    {
         if (current is not { IsDisposed: false } panel)
             return;
-        panel.preparing = true;
+        panel.stage = stage;
         panel.percent = 100;
         panel.Invalidate();
     }
@@ -133,8 +148,7 @@ internal sealed class UpdateProgress : Form
         const TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine;
         TextRenderer.DrawText(g, "찰칵 업데이트", Appearance.For(this, Appearance.StrongFont), new Rectangle(Px(16), Px(14), Width - Px(32), Px(20)),
             UpdatePanel.Title, flags);
-        string line = preparing ? $"{version} 설치를 준비해요" : $"{version} 받는 중 {percent}% · {UpdatePanel.Elapsed(DateTime.Now - started)}";
-        TextRenderer.DrawText(g, line, Appearance.For(this, Appearance.CaptionFont),
+        TextRenderer.DrawText(g, Line, Appearance.For(this, Appearance.CaptionFont),
             new Rectangle(Px(16), Px(36), Width - Px(32), Px(18)), UpdatePanel.Detail, flags);
         var track = new Rectangle(Px(16), Height - Px(18), Width - Px(32), Px(4));
         using (var rail = new SolidBrush(UpdatePanel.Edge))
